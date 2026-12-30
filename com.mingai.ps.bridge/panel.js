@@ -9,6 +9,7 @@
   var pathMod = require('path');
   var os = require('os');
   var https = require('https');
+  var cp = require('child_process');
   var Buffer = require('buffer').Buffer;
   var N = window.MingNet;
 
@@ -20,6 +21,7 @@
     host: 'api.ant-ling.com',
     key: '',
     busy: false,
+    viaPs: false,
     doc: null
   };
 
@@ -101,7 +103,17 @@
   }
 
   // ---------- HTTP ----------
-  function apiRequest(method, reqPath, extraHeaders, bodyBuf, timeoutMs) {
+  // Photoshop 的 CEP 进程直连外网可能被本机安全软件拦成 connect EACCES（旧插件同样遇到过）。
+  // 直连失败且属于网络层错误时，自动改走系统通道 api.ps1（由 powershell 子进程发请求，Key 走环境变量）。
+  function apiBlocked(e) {
+    if (!e) return false;
+    if (e.apiError) return false;
+    var c = e.code || '';
+    return c === 'EACCES' || c === 'EPERM' || c === 'ECONNREFUSED' || c === 'ENETUNREACH' ||
+      c === 'EHOSTUNREACH' || c === 'ECONNRESET' || c === 'ETIMEDOUT';
+  }
+
+  function apiDirect(method, reqPath, extraHeaders, bodyBuf, timeoutMs) {
     return new Promise(function (resolve, reject) {
       var headers = { 'Authorization': 'Bearer ' + state.key };
       var k;
@@ -120,18 +132,112 @@
           var text = Buffer.concat(chunks).toString('utf8');
           if (res.statusCode >= 200 && res.statusCode < 300) {
             try { resolve(JSON.parse(text)); }
-            catch (e) { reject(new Error('返回不是 JSON：' + text.slice(0, 120))); }
+            catch (e) { var pe = new Error('返回不是 JSON：' + text.slice(0, 120)); pe.apiError = true; reject(pe); }
           } else {
-            reject(new Error(N.apiError(res.statusCode, text)));
+            var he = new Error(N.apiError(res.statusCode, text));
+            he.apiError = true;
+            reject(he);
           }
         });
       });
-      req.on('error', function (e) { reject(new Error('网络错误：' + (e && e.message ? e.message : e))); });
+      req.on('error', function (e) {
+        var ne = new Error('网络错误：' + (e && e.message ? e.message : e));
+        ne.code = e && e.code;
+        reject(ne);
+      });
       req.setTimeout(timeoutMs || TIMEOUT_MS, function () {
         req.destroy(new Error('请求超时（' + Math.round((timeoutMs || TIMEOUT_MS) / 1000) + 's）'));
       });
       if (bodyBuf) req.write(bodyBuf);
       req.end();
+    });
+  }
+
+  function apiViaPs(method, reqPath, extraHeaders, bodyBuf, timeoutMs) {
+    return new Promise(function (resolve, reject) {
+      var ext = '';
+      try { ext = String(window.__adobe_cep__.getSystemPath('extension')); } catch (e) { }
+      if (!ext) { reject(new Error('取不到插件目录，无法走系统通道')); return; }
+      var ps1 = pathMod.join(ext, 'api.ps1');
+      if (!fs.existsSync(ps1)) { reject(new Error('缺少 api.ps1，请重新运行 安装.bat')); return; }
+      ensureTmp();
+      var tag = Date.now() + '_' + Math.floor(Math.random() * 100000);
+      var outFile = pathMod.join(TMP, 'ps_' + tag + '.out');
+      var bodyFile = '';
+      if (bodyBuf) {
+        bodyFile = pathMod.join(TMP, 'ps_' + tag + '.body');
+        fs.writeFileSync(bodyFile, bodyBuf);
+      }
+      var args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps1,
+        '-Url', 'https://' + state.host + reqPath, '-OutFile', outFile, '-Method', method];
+      if (bodyFile) args = args.concat(['-BodyFile', bodyFile, '-ContentType', (extraHeaders && extraHeaders['Content-Type']) || 'application/json']);
+      var env = {};
+      for (var ek in process.env) if (process.env.hasOwnProperty(ek)) env[ek] = process.env[ek];
+      env.MINGAI_KEY = state.key;
+      var p;
+      try {
+        p = cp.spawn('powershell.exe', args, { windowsHide: true, env: env });
+      } catch (eSpawn) {
+        reject(new Error('拉不起系统通道：' + eSpawn.message));
+        return;
+      }
+      var done = false;
+      var timer = setTimeout(function () {
+        if (done) return;
+        done = true;
+        try { p.kill(); } catch (e) { }
+        cleanup();
+        reject(new Error('系统通道超时（' + Math.round((timeoutMs || TIMEOUT_MS) / 1000) + 's）'));
+      }, (timeoutMs || TIMEOUT_MS) + 60000);
+
+      function cleanup() {
+        try { if (bodyFile) fs.unlinkSync(bodyFile); } catch (e1) { }
+        try { fs.unlinkSync(outFile); } catch (e2) { }
+        try { fs.unlinkSync(outFile + '.code'); } catch (e3) { }
+        try { fs.unlinkSync(outFile + '.err'); } catch (e4) { }
+      }
+
+      p.on('error', function (e) {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        cleanup();
+        reject(new Error('拉不起系统通道：' + e.message));
+      });
+
+      p.on('close', function (exitCode) {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        var code = 0, text = '', errMsg = '';
+        try { code = parseInt(fs.readFileSync(outFile + '.code', 'utf8').trim(), 10) || 0; } catch (e5) { }
+        try { text = fs.readFileSync(outFile, 'utf8').replace(/^\uFEFF/, ''); } catch (e6) { }
+        try { errMsg = fs.readFileSync(outFile + '.err', 'utf8').replace(/^\uFEFF/, ''); } catch (e7) { }
+        logLine('ps channel ' + reqPath + ' code=' + code + ' exit=' + exitCode + ' bytes=' + text.length);
+        cleanup();
+        if (!code) {
+          reject(new Error('系统通道失败：' + (errMsg || ('没有返回状态码，exit=' + exitCode))));
+          return;
+        }
+        if (code >= 200 && code < 300) {
+          try { resolve(JSON.parse(text)); }
+          catch (e8) { reject(new Error('系统通道返回不是 JSON：' + text.slice(0, 120))); }
+        } else {
+          var he2 = new Error(N.apiError(code, text));
+          he2.apiError = true;
+          reject(he2);
+        }
+      });
+    });
+  }
+
+  function apiRequest(method, reqPath, extraHeaders, bodyBuf, timeoutMs) {
+    if (state.viaPs) return apiViaPs(method, reqPath, extraHeaders, bodyBuf, timeoutMs);
+    return apiDirect(method, reqPath, extraHeaders, bodyBuf, timeoutMs).catch(function (e) {
+      if (!apiBlocked(e)) throw e;
+      state.viaPs = true;
+      logLine('直连被拦 ' + (e.code || '') + '，改走系统通道');
+      return apiViaPs(method, reqPath, extraHeaders, bodyBuf, timeoutMs);
     });
   }
 

@@ -33,6 +33,8 @@ Photoshop CEP 面板：把当前文档送 **Ming-Image Design-Layer** 拆成多�
 2. 完全退出并重启 Photoshop，菜单 **窗口 → 扩展功能 → PS MingAI**。
 3. 面板里选平台 → 填 Key（按平台分别存本机 localStorage）→「测试连接」→ 打开文档点「AI 智能分层」。
 
+> 若 PS 进程直连外网被安全软件拦截（报 `connect EACCES`），面板会自动切换「系统通道」，由 `api.ps1` 起系统子进程转发请求，日志里会有一行 `直连被拦 ...，改走系统通道`。无需手工操作。
+
 Key 申请：百灵 `https://chat.ant-ling.com/platform/api`；DTMaaS `https://maas.antdigital.com`。
 
 ## 目录
@@ -44,6 +46,7 @@ com.mingai.ps.bridge/
   net-kit.js          纯逻辑：平台预设、层序规划、multipart 拼装、响应解析、错误文案（Node 可 require）
   panel.js            面板：设置、导出/上传/落盘/回填流程、临时文件清理
   host.jsx            PS 侧：getInfo / exportDocPNG / placeGroup / placeSingle
+  api.ps1             备用系统通道：Photoshop 直连被拦（connect EACCES）时由系统子进程发请求，Key 走环境变量 MINGAI_KEY
 tools/
   probe-api.js        命令行探测 Key 与模型在架情况（不需要 PS）
   qa/net-kit.test.js  单测（11 项）
