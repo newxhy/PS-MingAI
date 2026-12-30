@@ -26,7 +26,12 @@ Photoshop CEP 面板：把当前文档送 **Ming-Image Design-Layer** 拆成多�
 1. **AI 智能分层**：导出当前文档整幅合成图 →（可选）先用 `Ling-3.3-flash` 看图把「分层意图」重写成官方逐层清单 → 送 Design-Layer → 每层落盘为 `layer_<下标>.png` → PS 新建组 `Ming分层_时间`，按自下而上放：`Ming L{n} · 背景` … `Ming L1 · 最前`；尺寸与文档不一致的层先缩放到文档像素再入组。任一层置入失败**整组回滚**；临时文件收尾统一删除。
    - 面板控件：**分几层**（2–6，默认 4）+ **分层意图**（默认「文字标题与卖点（原样保留原文）/ 文字背后的色块·徽标·卡片 / 主体产品 / 背景」）+ **看图重写**勾选（默认开）。
    - 关掉重写时，面板会把粗略意图按官方骨架展开（`Decompose this image into N layers with the following specifications:` / `Number of layers: N` / `Layer 1..N`，最后一项固定当背景）；重写失败或层数对不上也会自动回退到这套模板。
-2. **改图**（需百灵）：当前文档作参考图 → `Ming-Image-0.2-Design` 改图 → 回填为新图层。
+2. **改图**（需百灵；v0.4.0 支持选区局部改图）：
+   - **有选区 = 局部改图**：只导出选区外扩 35%（`CROP_PAD`）的裁切图送 `Ming-Image-0.2-Design`，返回后缩放到裁切尺寸、对齐到裁切位置，再用原选区做羽化 2px 蒙版贴回（`host.jsx` `placeLocal`）——**选区外像素一个都不动**。
+   - **无选区 = 整幅改图**：导出当前文档整幅，返回整图作为新图层盖上（模型会整幅重绘，非目标区域也会轻微变化）。
+   - **看图重写编辑指令**（默认勾选）：`Ling-3.3-flash` 读参考图，把一句话改写成精确英文编辑指令——先写「改什么 + 位置/锚点 + 具体外观（文字原样引号）」，再写「保持什么不变」（人脸身份/发型/表情/姿势/服装/已有文字/背景/光线/颜色/构图），有选区时把编辑限制在 bbox 内；失败/关闭时回退带同样硬约束的模板（`wrapEditPrompt`）。
+   - **实测结论（2026-12-30）**：0.2-Design 的 `edits` 吃「指令」不吃「成图描述」。把整幅画面写成官方 Figma 风格 caption JSON（canvas_settings + layers + 坐标 + color_specs，指定蓝圆 #2F6FD0）送 edits，模型照参考图原样重绘、颜色没改（圆仍橙色 207,126,99）；换成指令式提示词后圆变成鲜蓝 (10,106,245)，矩形/背景几乎不动（115,135,159 vs 120,140,160 / 237,231,219 vs 235,228,215）。所以 B 方案落地为「指令重写」而不是「caption 重写」。
+   - **为什么必须插件端做选区**：官方 `/v1/images/edits` 没有 `mask` 参数（文档明确列为不支持的 OpenAI 属性只有 background/n/input_fidelity/output_compression/partial_images/quality/stream，字段表里也没有 mask）；0.2-Design 是「参考图 + 文字」驱动的整图重绘，官方 ComfyUI 编辑工作流原话是"模型会重绘完整图像，因此框外的细节可能会改变"。所以选区保护只能靠裁切 + 蒙版回贴实现。
 3. **文生图**：`Ming-Image-0.2-Design` / `ming-image-0.1-design` 文生图 → 回填为新图层。
 4. **测试连接**：`GET /v1/models`，并核对当前平台的「分层模型 / 生图模型」是否在返回清单里。
 
@@ -52,7 +57,7 @@ Key 申请：百灵 `https://chat.ant-ling.com/platform/api`；DTMaaS `https://m
 
 ```
 com.mingai.ps.bridge/
-  CSXS/manifest.xml   CEP 扩展清单（id com.mingai.ps.bridge，v0.3.0）
+  CSXS/manifest.xml   CEP 扩展清单（id com.mingai.ps.bridge，v0.4.0）
   index.html / styles.css
   net-kit.js          纯逻辑：平台预设、层序规划、multipart 拼装、响应解析、错误文案（Node 可 require）
   panel.js            面板：设置、导出/上传/落盘/回填流程、临时文件清理
@@ -60,7 +65,7 @@ com.mingai.ps.bridge/
   api.ps1             备用系统通道：Photoshop 直连被拦（connect EACCES）时由系统子进程发请求，Key 走环境变量 MINGAI_KEY
 tools/
   probe-api.js        命令行探测 Key 与模型在架情况（不需要 PS）
-  qa/net-kit.test.js  单测（17 项）
+  qa/net-kit.test.js  单测（23 项）
   package.py          打包：生成 dist/PS-MingAI-v*.zip（扩展目录 + 安装.bat + README + LICENSE）
 安装.bat
 ```
@@ -104,10 +109,12 @@ node tools/probe-api.js antling sk-xxx      # 或 dtmaas
   - 只导整幅可见合成，未做按选区/单图层导出；改图只传 1 张参考图；
   - 0.2-Design-Layer（角色拆件、bbox 抠层）仅在开源权重里，API 调不到（404），面板只支持 0.1-Layer；`0.2-Design` 也只在百灵，DTMaaS 仅 0.1-Design；
   - DTMaaS 的 `ling-3.3-flash` 视觉重写未用真实 key 验证（失败会自动回退模板）。
-- **下一步**：改图/生图输出尺寸对齐文档、选区/单层导出、多参考图、0.2 风格结构化 JSON prompt、分层结果记忆（同图重跑复用）。
+- **v0.4.0 待实机验证**：选区局部改图（`getSelInfo` / `exportCropPNG` / `placeLocal` 蒙版回贴）与改图结构化提示词。逻辑层单测已覆盖裁切/归一化/校验；PS 实机需实测：选区贴边、极小选区、带羽化选区、多图层文档。
+- **下一步**：改图/生图输出尺寸对齐文档（整幅模式）、文生图结构化提示词、多参考图、分层结果记忆（同图重跑复用）。
 
 ## 更新记录
 
+- **v0.4.0**（2026-12-30）— 改图支持选区局部改图（选区外扩裁切 → 改 → 选区羽化蒙版回贴，选区外像素不变）；改图新增「看图重写编辑指令」（`Ling-3.3-flash` 把一句话改写成「改什么 + 保持什么」的英文编辑指令，实测有效；官方 Figma caption 写法实测不改图，已弃用）、失败回退硬约束模板；新增 `aspectLabel / selCrop / regionNorm / editRewriteBody / normalizeEditRewrite / wrapEditPrompt`，单测 23 项；实测重写 1.2s + 改图 14.7s 改色成功。
 - **v0.3.0**（2026-12-30）— 分层提示词升级为官方逐层清单模板；新增「看图重写」（`Ling-3.3-flash` 读图生成每层描述，失败自动回退模板）；面板新增「分几层」（2–6）与「分层意图」；实测勾选重写效果显著更好（尤其阴影）。
 - **v0.2.0** — 百灵接口重写、Design-Layer 分层回填、0.2-Design 改图/文生图、`api.ps1` 系统通道、输出尺寸档位对齐；首次 Release。
 - **v0.1.0** — MVP（承自 ps-sensenova-bridge 骨架）。

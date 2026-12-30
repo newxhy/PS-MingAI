@@ -9,7 +9,7 @@
 })(typeof window !== 'undefined' ? window : (typeof global !== 'undefined' ? global : this), function () {
   'use strict';
 
-  var VERSION = '0.3.0';
+  var VERSION = '0.4.0';
 
   /* 两套蚂蚁平台：同为 OpenAI Images 兼容协议，但网关、模型 ID 大小写、在架模型不同。
      - 百灵：api.ant-ling.com，Ming-Image-0.1-Design-Layer（分层）+ Ming-Image-0.2-Design（生图/改图）
@@ -200,6 +200,124 @@
     return s.replace(/\s+$/, '');
   }
 
+  /* ---------- 改图：看图重写「编辑指令」+ 选区局部裁切（v0.4.0） ----------
+     事实（2026-12-30 核对官方仓库 / ComfyUI 官方编辑工作流 / 百灵 API 文档 + 实测）：
+     - /v1/images/edits 没有 mask 参数；0.2-Design 是「参考图 + 文字」驱动的整图重绘，
+       「框外的细节也可能改变」。想让选区外像素不变，只能由插件端裁切 + 蒙版回贴。
+     - 实测对比（800×500 样例，改圆颜色）：把整幅画面写成官方 Figma 风格 caption JSON
+       （canvas_settings + layers + 坐标 + color_specs，指定蓝圆 #2F6FD0）送 edits，
+       模型按参考图原样重绘、颜色没改（圆仍橙色 207,126,99）；换成中文「只改圆颜色 +
+       保持其余不变」的指令式提示词，圆变成鲜艳蓝 (10,106,244)，矩形/背景几乎不动
+       （115,135,157 vs 120,140,160）。结论：edits 吃「指令」不吃「成图描述 caption」。
+     - 所以这里用看图模型（Ling-3.3-flash）把用户一句话重写成「改什么 + 保持什么」的
+       精确英文编辑指令（带选区 bbox 约束）；失败回退 wrapEditPrompt 硬约束模板。 */
+  var CROP_PAD = 0.35;
+  var LOCAL_FEATHER = 2;
+
+  var EDIT_SYSTEM = [
+    'You are a senior photo retoucher writing prompts for the Ming-Image-0.2-Design image-editing model. You are given ONE reference image and a rough edit request. Rewrite the request into ONE precise English edit instruction that tells the model exactly how to edit THIS reference image.',
+    '',
+    'Rules:',
+    '- Lead with the exact change: what to add, replace or remove; where it is (anchor it to visible objects/positions, or to the editable region bbox if one is given); and its concrete appearance (shape, material, color, style, any text quoted verbatim in its original language).',
+    '- Then add explicit preservation constraints: keep everything else identical to the reference — same subject identity and facial features, same hairstyle, expression, pose, clothing, same objects and existing text, same background, same lighting, colors, composition and camera framing.',
+    '- Do NOT redesign unrelated parts and do NOT add objects, props, text or people that were not requested.',
+    '- Match new elements to the reference\'s perspective, lighting, shadows and rendering style.',
+    '- If an editable region bbox is given, state that the edit applies only inside that bbox and everything outside it must stay unchanged; make the new content fit naturally inside that area without spilling out.',
+    '- Output ONE compact paragraph of plain English text, no markdown, no headings, no explanations or preamble.'
+  ].join('\n');
+
+  function aspectLabel(w, h) {
+    w = Math.round(Number(w)); h = Math.round(Number(h));
+    if (!(w > 0) || !(h > 0)) return '';
+    var a = w, b = h, t;
+    while (b) { t = a % b; a = b; b = t; }
+    var rw = w / a, rh = h / a;
+    if (rw <= 32 && rh <= 32) return rw + ':' + rh;
+    return String(Math.round((w / h) * 1000) / 1000) + ':1';
+  }
+
+  function editRewriteBody(model, instruction, imageDataUrl, aspect, region) {
+    var lines = [];
+    lines.push('User\'s rough edit request:');
+    lines.push(String(instruction || '').trim());
+    lines.push('');
+    if (aspect) lines.push('Reference image aspect ratio: ' + aspect + '.');
+    if (region) {
+      lines.push('Editable region bbox in the reference image: [' + region.x1 + ', ' + region.y1 + ', ' + region.x2 + ', ' + region.y2 +
+        '] (normalized 0-1000, xyxy, origin top-left). The edit is only allowed inside this bbox; everything outside it must stay unchanged.');
+    }
+    lines.push('Write the rewritten edit instruction (plain English, one paragraph).');
+    var content = [{ type: 'text', text: lines.join('\n') }];
+    if (imageDataUrl) content.push({ type: 'image_url', image_url: { url: imageDataUrl } });
+    return {
+      model: model,
+      messages: [
+        { role: 'system', content: EDIT_SYSTEM },
+        { role: 'user', content: content }
+      ],
+      temperature: 0.2,
+      max_tokens: 1200,
+      enable_thinking: false,
+      stream: false
+    };
+  }
+
+  /* 清洗重写后的编辑指令：去代码围栏 / 成对引号 / 前缀；太短视为失败 */
+  function normalizeEditRewrite(text) {
+    var s = String(text || '').replace(/```[a-zA-Z]*\n?/g, '').replace(/```/g, '').trim();
+    s = s.replace(/^(?:here\s+(?:is|are)\s+(?:the\s+|your\s+)?|(?:the\s+)?rewritten\s+|(?:the\s+)?(?:edit\s+)?(?:instruction|prompt)\s*[:：]\s*)+/i, '').trim();
+    if ((s.charAt(0) === '"' && s.charAt(s.length - 1) === '"') || (s.charAt(0) === '\'' && s.charAt(s.length - 1) === '\'')) {
+      s = s.slice(1, -1).trim();
+    }
+    if (s.length < 20) throw new Error('重写结果太短');
+    return s;
+  }
+
+  /* 兜底模板：重写失败 / 关掉重写时用，硬约束只改要求的部分 */
+  function wrapEditPrompt(instruction, region) {
+    var s = String(instruction || '').trim();
+    var lines = [
+      'Edit the reference image: ' + s,
+      '',
+      'Hard constraints:',
+      '- Apply ONLY the requested change. Keep every other part of the reference image exactly as it is: same subject identity and facial features, same hairstyle, same expression, same pose, same clothing, same objects, same background, same lighting, same colors, same composition and camera framing.',
+      '- Do not add, remove, move or restyle anything that the request does not mention. Do not invent extra text.',
+      '- Render the final image in the same style and resolution as the reference.'
+    ];
+    if (region) {
+      lines.push('- Apply the change ONLY inside the region bbox [' + region.x1 + ', ' + region.y1 + ', ' + region.x2 + ', ' + region.y2 +
+        '] (normalized 0-1000, xyxy, origin top-left of the reference image); the rest of the image must stay identical to the reference.');
+    }
+    return lines.join('\n');
+  }
+
+  /* 选区 → 裁切范围：选区四周外扩 padRatio（默认 0.35）留上下文，裁到文档边界内 */
+  function selCrop(docW, docH, sel, padRatio) {
+    docW = Math.round(Number(docW)); docH = Math.round(Number(docH));
+    if (!(docW > 0) || !(docH > 0) || !sel) return null;
+    var x = Number(sel.x), y = Number(sel.y), w = Number(sel.w), h = Number(sel.h);
+    if (!(w > 0) || !(h > 0)) return null;
+    if (padRatio === undefined || padRatio === null || !(padRatio >= 0)) padRatio = CROP_PAD;
+    var px = w * padRatio, py = h * padRatio;
+    var x1 = Math.max(0, Math.floor(x - px)), y1 = Math.max(0, Math.floor(y - py));
+    var x2 = Math.min(docW, Math.ceil(x + w + px)), y2 = Math.min(docH, Math.ceil(y + h + py));
+    var cw = x2 - x1, ch = y2 - y1;
+    if (cw < 16 || ch < 16) return null;
+    var sx1 = Math.max(x1, x), sy1 = Math.max(y1, y), sx2 = Math.min(x2, x + w), sy2 = Math.min(y2, y + h);
+    if (sx2 - sx1 < 1 || sy2 - sy1 < 1) return null;
+    var crop = { x: x1, y: y1, w: cw, h: ch };
+    var selC = { x: sx1, y: sy1, w: sx2 - sx1, h: sy2 - sy1 };
+    return { x: x1, y: y1, w: cw, h: ch, sel: selC, region: regionNorm(selC, crop) };
+  }
+
+  /* 选区在裁切图里的归一化坐标（0-1000，xyxy），给编辑提示词圈范围 */
+  function regionNorm(sel, crop) {
+    function cl(v) { v = Math.round(v); return v < 0 ? 0 : (v > 1000 ? 1000 : v); }
+    var x1 = cl((sel.x - crop.x) / crop.w * 1000), y1 = cl((sel.y - crop.y) / crop.h * 1000);
+    var x2 = cl((sel.x + sel.w - crop.x) / crop.w * 1000), y2 = cl((sel.y + sel.h - crop.y) / crop.h * 1000);
+    return { x1: x1, y1: y1, x2: x2, y2: y2 };
+  }
+
   /* ---------- multipart/form-data 手工拼装（edits 接口强制 multipart，字段名 image[]） ---------- */
   function buildMultipart(boundary, fields, files) {
     var parts = [], i, f, fl;
@@ -316,6 +434,15 @@
     DEFAULT_LAYERS: DEFAULT_LAYERS,
     DEFAULT_ROUGH: DEFAULT_ROUGH,
     GUIDED_SYSTEM: GUIDED_SYSTEM,
+    EDIT_SYSTEM: EDIT_SYSTEM,
+    CROP_PAD: CROP_PAD,
+    LOCAL_FEATHER: LOCAL_FEATHER,
+    aspectLabel: aspectLabel,
+    editRewriteBody: editRewriteBody,
+    normalizeEditRewrite: normalizeEditRewrite,
+    wrapEditPrompt: wrapEditPrompt,
+    selCrop: selCrop,
+    regionNorm: regionNorm,
     provider: provider,
     normalizeHost: normalizeHost,
     layerNames: layerNames,

@@ -194,5 +194,79 @@ t('guidedRewriteBody：system 为官方 GUIDED_PROMPT，user 带图与层数', (
   assert.strictEqual(N.guidedRewriteBody('m', 'x', 2, '').messages[1].content.length, 1);
 });
 
+t('aspectLabel：约分比例、异常回退', () => {
+  assert.strictEqual(N.aspectLabel(1376, 768), '1.792:1');
+  assert.strictEqual(N.aspectLabel(2048, 2048), '1:1');
+  assert.strictEqual(N.aspectLabel(1280, 720), '16:9');
+  assert.strictEqual(N.aspectLabel(1000, 999), '1.001:1');
+  assert.strictEqual(N.aspectLabel(0, 10), '');
+});
+
+t('selCrop：选区外扩 CROP_PAD、裁到文档内、region 归一化 0-1000', () => {
+  const c = N.selCrop(1000, 800, { x: 400, y: 300, w: 200, h: 100 }, 0.5);
+  assert.deepStrictEqual({ x: c.x, y: c.y, w: c.w, h: c.h }, { x: 300, y: 250, w: 400, h: 200 });
+  assert.deepStrictEqual(c.sel, { x: 400, y: 300, w: 200, h: 100 });
+  assert.deepStrictEqual(c.region, { x1: 250, y1: 250, x2: 750, y2: 750 });
+  // 贴边：裁到文档边界
+  const e = N.selCrop(1000, 800, { x: 0, y: 0, w: 100, h: 100 }, 0.5);
+  assert.deepStrictEqual({ x: e.x, y: e.y, w: e.w, h: e.h }, { x: 0, y: 0, w: 150, h: 150 });
+  assert.deepStrictEqual(e.sel, { x: 0, y: 0, w: 100, h: 100 });
+  // 默认 pad = CROP_PAD
+  const d = N.selCrop(1000, 1000, { x: 200, y: 200, w: 100, h: 100 });
+  assert.strictEqual(d.w, Math.round(100 + 2 * 100 * N.CROP_PAD));
+  // 无效输入
+  assert.strictEqual(N.selCrop(1000, 800, { x: 10, y: 10, w: 0, h: 10 }), null);
+  assert.strictEqual(N.selCrop(0, 800, { x: 10, y: 10, w: 10, h: 10 }), null);
+  assert.strictEqual(N.selCrop(1000, 800, null), null);
+});
+
+t('regionNorm：选区在裁切图里的 0-1000 xyxy 并夹紧', () => {
+  const r = N.regionNorm({ x: 50, y: 100, w: 100, h: 50 }, { x: 0, y: 0, w: 200, h: 200 });
+  assert.deepStrictEqual(r, { x1: 250, y1: 500, x2: 750, y2: 750 });
+  assert.deepStrictEqual(N.regionNorm({ x: -10, y: 0, w: 300, h: 10 }, { x: 0, y: 0, w: 200, h: 100 }), { x1: 0, y1: 0, x2: 1000, y2: 100 });
+});
+
+t('editRewriteBody：system 为编辑指令规范，user 带指令/比例/选区 bbox，关思考', () => {
+  const b = N.editRewriteBody('Ling-3.3-flash', '把眼镜换成黑色粗框眼镜', 'data:image/png;base64,AAA', '16:9', { x1: 250, y1: 300, x2: 700, y2: 520 });
+  assert.strictEqual(b.model, 'Ling-3.3-flash');
+  assert.strictEqual(b.enable_thinking, false);
+  assert.strictEqual(b.stream, false);
+  assert.strictEqual(b.temperature, 0.2);
+  assert.ok(b.messages[0].content.includes('exact change'));
+  assert.ok(b.messages[0].content.includes('preservation constraints'));
+  assert.ok(b.messages[0].content.includes('ONE compact paragraph'));
+  const parts = b.messages[1].content;
+  assert.ok(parts[0].text.includes('把眼镜换成黑色粗框眼镜'));
+  assert.ok(parts[0].text.includes('16:9'));
+  assert.ok(parts[0].text.includes('[250, 300, 700, 520]'));
+  assert.strictEqual(parts[1].type, 'image_url');
+  // 没选区时不出 bbox 行
+  const b2 = N.editRewriteBody('m', 'x', '', '1:1', null);
+  assert.ok(!/Editable region bbox/.test(b2.messages[1].content[0].text));
+  assert.strictEqual(b2.messages[1].content.length, 1);
+});
+
+t('normalizeEditRewrite：去围栏/前缀/成对引号，过短报错', () => {
+  const raw = '```\nRewrite the image: change the round orange vase on the right into a vivid blue ceramic vase, keep the wall, the poster and the light unchanged.\n```';
+  const s = N.normalizeEditRewrite(raw);
+  assert.ok(s.startsWith('Rewrite the image: change'));
+  assert.ok(!/```/.test(s));
+  assert.strictEqual(N.normalizeEditRewrite('"Change the circle to blue and keep everything else identical."'),
+    'Change the circle to blue and keep everything else identical.');
+  assert.strictEqual(N.normalizeEditRewrite('Here is the rewritten prompt: Change the circle to blue and keep the rest unchanged.'),
+    'Change the circle to blue and keep the rest unchanged.');
+  assert.throws(() => N.normalizeEditRewrite(''), /太短/);
+  assert.throws(() => N.normalizeEditRewrite('ok'), /太短/);
+});
+
+t('wrapEditPrompt：兜底模板带硬约束与选区 bbox', () => {
+  const p = N.wrapEditPrompt('把眼镜换成黑色粗框眼镜', { x1: 10, y1: 20, x2: 300, y2: 400 });
+  assert.ok(p.includes('把眼镜换成黑色粗框眼镜'));
+  assert.ok(/Apply ONLY the requested change/.test(p));
+  assert.ok(/same subject identity/.test(p));
+  assert.ok(/\[10, 20, 300, 400\]/.test(p));
+  assert.ok(!/bbox/.test(N.wrapEditPrompt('x', null)));
+});
+
 console.log('\nnet-kit: ' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);

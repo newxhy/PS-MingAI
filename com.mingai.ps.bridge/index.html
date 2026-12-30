@@ -8,7 +8,7 @@
 <body>
 
   <div class="head">
-    <div class="title">PS MingAI <span id="ver" class="ver">v0.3.0</span></div>
+    <div class="title">PS MingAI <span id="ver" class="ver">v0.4.0</span></div>
     <div id="docInfo" class="sub">正在读取 Photoshop 文档…</div>
   </div>
 
@@ -63,7 +63,10 @@
         <option value="gen">文生图（纯文字）</option>
       </select>
     </div>
-    <textarea id="imgPrompt" rows="3" placeholder="描述你想要的画面 / 修改要求…" spellcheck="false"></textarea>
+    <textarea id="imgPrompt" rows="3" placeholder="描述你想要的画面 / 修改要求…（改图例：把眼镜换成黑色粗框眼镜；可在 PS 里框选区只改选区）" spellcheck="false"></textarea>
+    <div class="row">
+      <label class="chk"><input type="checkbox" id="imgPE" checked> 改图先用 <span id="imgPeModel">Ling-3.3-flash</span> 看图重写编辑指令（改什么 + 保持什么；失败自动用约束模板兜底）</label>
+    </div>
     <div class="row">
       <label for="imgSize">输出尺寸</label>
       <input id="imgSize" class="mono" value="auto" placeholder="auto 或 1024x1024" spellcheck="false">

@@ -1,5 +1,5 @@
 /* ============================================================
-   PS MingAI v0.3.0
+   PS MingAI v0.4.0
    面板 → Node(https) → 蚂蚁百灵 / 蚂蚁数科 DTMaaS → 本地 PNG → PS(JSX) 建组回填
    ============================================================ */
 (function () {
@@ -22,7 +22,8 @@
     key: '',
     busy: false,
     viaPs: false,
-    doc: null
+    doc: null,
+    selInfo: null
   };
 
   function $(id) { return document.getElementById(id); }
@@ -91,14 +92,25 @@
 
   function refreshDoc() {
     return hostEval('getInfo()', 8000).then(function (raw) {
+      var j = null;
       try {
-        var j = JSON.parse(raw);
+        j = JSON.parse(raw);
         state.doc = j;
         $('docInfo').textContent = j.doc ? (j.name + ' · ' + j.w + '×' + j.h) : 'Photoshop 里没有打开的文档';
       } catch (e) {
         $('docInfo').textContent = '未连接 Photoshop';
       }
-      return state.doc;
+      return hostEval('getSelInfo()', 8000).then(function (raw2) {
+        try {
+          var si = JSON.parse(raw2);
+          state.selInfo = si;
+          if (j && j.doc && si && si.hasSel) {
+            $('docInfo').textContent = j.name + ' · ' + j.w + '×' + j.h + ' · 选区 ' + si.sel.w + '×' + si.sel.h;
+          }
+        } catch (e2) { state.selInfo = null; }
+        updateImgBtn();
+        return state.doc;
+      });
     });
   }
 
@@ -281,9 +293,13 @@
     var mode = $('imgMode').value;
     $('imgBtn').disabled = state.busy || (mode === 'edit' && !pv.canEdit);
     if (mode === 'edit') {
-      $('imgHint').textContent = pv.canEdit
-        ? '参考图 = 当前文档整幅导出（可见层合并）。模型：' + pv.imageModel
-        : '当前平台（' + pv.label + '）没有可用的改图模型，请改用文生图，或切到蚂蚁百灵（Ming-Image-0.2-Design）。';
+      if (!pv.canEdit) {
+        $('imgHint').textContent = '当前平台（' + pv.label + '）没有可用的改图模型，请改用文生图，或切到蚂蚁百灵（Ming-Image-0.2-Design）。';
+      } else if (state.selInfo && state.selInfo.hasSel) {
+        $('imgHint').textContent = '检测到选区：只导出选区外扩 ' + Math.round(N.CROP_PAD * 100) + '% 的局部裁切去改，回来后按选区羽化 ' + N.LOCAL_FEATHER + 'px 蒙版贴回，选区外像素不动。模型：' + pv.imageModel;
+      } else {
+        $('imgHint').textContent = '未检测到选区：导出当前文档整幅去改（模型会整幅重绘、非目标区域也会轻微变化）。想只改一处，先在 Photoshop 里框选区再点。模型：' + pv.imageModel;
+      }
     } else {
       $('imgHint').textContent = '模型：' + pv.imageModel + '（只支持 ≥1K 尺寸，如 1024x1024）';
     }
@@ -306,6 +322,7 @@
 
     $('layerPrompt').placeholder = '例如：' + N.DEFAULT_ROUGH;
     if ($('peModel')) $('peModel').textContent = pv.chatModel || 'Ling-3.3-flash';
+    if ($('imgPeModel')) $('imgPeModel').textContent = pv.chatModel || 'Ling-3.3-flash';
     updateImgBtn();
     $('layerBtn').disabled = state.busy || !pv.canLayer;
   }
@@ -430,6 +447,11 @@
   }
 
   // ---------- 操作：改图 / 文生图 ----------
+  // 改图（v0.4.0）：
+  //   A. 有选区 → 只导出选区外扩 CROP_PAD 的局部裁切去改，回来按选区羽化蒙版贴回，选区外像素不动
+  //   B. 先让 Ling-3.3-flash 看图把一句话改写成精确的「改什么 + 保持什么」英文编辑指令
+  //      （实测：edits 吃指令式提示词，写成成图描述 caption JSON 反而不生效）；
+  //      失败 / 关掉勾选则回退带硬约束的模板（0.2-Design 是整图重绘模型，没有 mask 参数）
   function imgRun() {
     if (state.busy) return;
     var pv = curProv();
@@ -439,52 +461,110 @@
     var prompt = String($('imgPrompt').value || '').trim();
     if (!prompt) { setStatus('先写提示词', 'bad'); return; }
     var size = String($('imgSize').value || '').trim() || 'auto';
+    var usePE = $('imgPE') ? !!$('imgPE').checked : false;
     var ts = stamp();
     ensureTmp();
     var tmpFiles = [];
     var t0 = Date.now();
+    var tick = null;
+    var crop = null, sel = null, region = null, localMode = false;
     setBusy(true);
+
+    function tickMsg() {
+      return '③ AI 正在' + (localMode ? '局部' : '') + '改图… ' + Math.round((Date.now() - t0) / 1000) + 's';
+    }
 
     var chain;
     if (mode === 'edit') {
       var refPath = pathMod.join(TMP, 'ref_' + ts + '.png');
       tmpFiles.push(refPath);
-      setStatus('① 导出参考图…');
-      chain = hostEval('exportDocPNG(' + JSON.stringify(refPath) + ')', 60000)
-        .then(function (raw) {
-          var j = parseHost(raw);
-          if (!j.ok) throw new Error(j.msg || '导出失败');
-          logLine('ref ' + j.w + '×' + j.h);
-          setStatus('② AI 改图中… ' + Math.round((Date.now() - t0) / 1000) + 's');
-          var data = fs.readFileSync(refPath);
-          var fields = N.editsFields(pv.imageModel, prompt, size);
+      setStatus('① 读取选区并导出参考图…');
+      chain = hostEval('getSelInfo()', 8000).then(function (rawSel) {
+        var si = null;
+        try { si = JSON.parse(rawSel); } catch (eSi) { si = null; }
+        state.selInfo = si;
+        if (si && si.hasSel && si.sel && si.sel.w > 0 && si.sel.h > 0) {
+          crop = N.selCrop(si.docW, si.docH, si.sel, N.CROP_PAD);
+          if (crop) {
+            sel = crop.sel; region = crop.region; localMode = true;
+            logLine('选区 ' + si.sel.x + ',' + si.sel.y + ' ' + si.sel.w + '×' + si.sel.h +
+              ' → 裁切 ' + crop.x + ',' + crop.y + ' ' + crop.w + '×' + crop.h);
+            return hostEval('exportCropPNG(' + JSON.stringify(refPath) + ',' + JSON.stringify(JSON.stringify(crop)) + ')', 60000);
+          }
+        }
+        crop = null; sel = null; region = null; localMode = false;
+        logLine('未检测到选区，整幅导出');
+        return hostEval('exportDocPNG(' + JSON.stringify(refPath) + ')', 60000);
+      }).then(function (raw) {
+        var j = parseHost(raw);
+        if (!j.ok) throw new Error(j.msg || '导出失败');
+        var refW = Number(j.w) || 0, refH = Number(j.h) || 0;
+        logLine((localMode ? 'crop ' : 'ref ') + refW + '×' + refH);
+        var data = fs.readFileSync(refPath);
+
+        // ② 编辑提示词：官方结构化 caption（看图重写）或硬约束模板兜底
+        var peP;
+        if (usePE && pv.chatModel) {
+          setStatus('② ' + pv.chatModel + ' 看图重写编辑提示词（约 3–10 秒）…');
+          var dataUrl = 'data:image/png;base64,' + data.toString('base64');
+          peP = apiPostJson('/v1/chat/completions',
+            N.editRewriteBody(pv.chatModel, prompt, dataUrl, N.aspectLabel(refW, refH), region), 120000)
+            .then(function (res) {
+              var spec = N.normalizeEditRewrite(N.chatText(res));
+              logLine('edit rewrite ok · ' + ((Date.now() - t0) / 1000).toFixed(1) + 's · ' + spec.slice(0, 180));
+              return spec;
+            })
+            .catch(function (e) {
+              logLine('编辑 PE 跳过：' + (e && e.message ? e.message : e) + '，改用约束模板兜底');
+              return N.wrapEditPrompt(prompt, region);
+            });
+        } else {
+          peP = Promise.resolve(N.wrapEditPrompt(prompt, region));
+        }
+
+        return peP.then(function (spec) {
+          tick = setInterval(function () { setStatus(tickMsg()); }, 1000);
+          setStatus(tickMsg());
+          var fields = N.editsFields(pv.imageModel, spec, size);
           var up = [{ field: 'image[]', filename: 'ref.png', contentType: 'image/png', data: data }];
           return apiPostMultipart('/v1/images/edits', fields, up, TIMEOUT_MS);
         });
+      });
     } else {
       setStatus('AI 生成中…');
       chain = apiPostJson('/v1/images/generations', N.generationsBody(pv.imageModel, prompt, size), TIMEOUT_MS);
     }
 
     chain.then(function (res) {
+      if (tick) { clearInterval(tick); tick = null; }
       var imgs = N.parseImages(res);
       var outPath = pathMod.join(TMP, 'out_' + ts + '.png');
       fs.writeFileSync(outPath, imgs[0].buf);
       tmpFiles.push(outPath);
       logLine('image ok · ' + ((Date.now() - t0) / 1000).toFixed(1) + 's');
-      setStatus('② 回填 Photoshop…');
-      var payload = { path: outPath, name: 'Ming' + (mode === 'edit' ? '改图' : '生图') + '_' + ts };
-      return hostEval('placeSingle(' + JSON.stringify(JSON.stringify(payload)) + ')', 60000);
+      setStatus('④ 回填 Photoshop…');
+      var payload = { path: outPath, name: 'Ming' + (mode === 'edit' ? (localMode ? '局部改图' : '改图') : '生图') + '_' + ts };
+      var call;
+      if (mode === 'edit' && localMode && crop && sel) {
+        payload.crop = crop; payload.sel = sel; payload.feather = N.LOCAL_FEATHER;
+        call = 'placeLocal(' + JSON.stringify(JSON.stringify(payload)) + ')';
+      } else {
+        call = 'placeSingle(' + JSON.stringify(JSON.stringify(payload)) + ')';
+      }
+      return hostEval(call, 60000);
     }).then(function (raw) {
       var r = parseHost(raw);
       if (!r.ok) throw new Error(r.msg || '置入失败');
-      logLine('placed ' + r.layer + ' ' + r.w + '×' + r.h);
-      setStatus('完成：新图层「' + r.layer + '」（' + r.w + '×' + r.h + '）· ' + ((Date.now() - t0) / 1000).toFixed(1) + 's', 'ok');
+      logLine('placed ' + r.layer + ' ' + r.w + '×' + r.h + (r.masked ? ' · 蒙版 feather=' + r.feather : ''));
+      setStatus('完成：新图层「' + r.layer + '」（' + r.w + '×' + r.h + '）' +
+        (r.masked ? ' · 仅选区被替换，选区外未动' : '') + ' · ' + ((Date.now() - t0) / 1000).toFixed(1) + 's', 'ok');
       return refreshDoc();
     }).catch(function (e) {
+      if (tick) { clearInterval(tick); tick = null; }
       logLine('err ' + (e && e.message ? e.message : e));
       setStatus((mode === 'edit' ? '改图' : '生图') + '失败：' + (e && e.message ? e.message : e), 'bad');
     }).then(function () {
+      if (tick) clearInterval(tick);
       cleanup(tmpFiles);
       setBusy(false);
     });

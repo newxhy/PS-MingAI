@@ -4,7 +4,7 @@
    所有函数返回字符串（JSON 或状态码），供面板 evalScript 调用
    ============================================================ */
 
-var HOST_VER = '0.3.0';
+var HOST_VER = '0.4.0';
 
 function _jstr(s) {
     return '"' + String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"')
@@ -177,6 +177,87 @@ function placeGroup(payloadJson) {
     });
 }
 
+// ---------- 读取当前选区（局部改图） ----------
+// 返回 {ok, doc, hasSel, docW, docH, sel:{x,y,w,h}}（像素，已裁到画布内）
+function getSelInfo() {
+    return _wrap(function () {
+        if (app.documents.length === 0) return _json({ ok: 0, doc: false, hasSel: false });
+        var d = app.activeDocument, s = _docSize(d), b = null, has = false;
+        try {
+            b = d.selection.bounds;
+            if (b && b.length >= 4) has = true;
+        } catch (eS) { has = false; }
+        if (!has) return _json({ ok: 1, doc: true, hasSel: false, docW: s.w, docH: s.h });
+        var x1 = Math.max(0, Math.round(b[0].as('px'))), y1 = Math.max(0, Math.round(b[1].as('px')));
+        var x2 = Math.min(s.w, Math.round(b[2].as('px'))), y2 = Math.min(s.h, Math.round(b[3].as('px')));
+        if (x2 - x1 < 1 || y2 - y1 < 1) return _json({ ok: 1, doc: true, hasSel: false, docW: s.w, docH: s.h });
+        return _json({ ok: 1, doc: true, hasSel: true, docW: s.w, docH: s.h,
+            sel: { x: x1, y: y1, w: x2 - x1, h: y2 - y1 } });
+    });
+}
+
+// ---------- 选区裁切导出（局部改图参考图） ----------
+// cropJson: {x,y,w,h}（像素）。复制文档 → 合并可见层 → 裁切该矩形 → 存 PNG；不动原文档
+function exportCropPNG(outPath, cropJson) {
+    return _wrap(function () {
+        if (app.documents.length === 0) return 'NO_DOC';
+        var src = app.activeDocument;
+        var c = null, i;
+        try { c = eval('(' + cropJson + ')'); } catch (e0) { c = null; }
+        if (!c) return 'ERR:缺少裁切范围';
+        var dup = src.duplicate();
+        try {
+            try { dup.selection.deselect(); } catch (eD) { }
+            if (dup.mode !== DocumentMode.RGB) dup.changeMode(ChangeMode.RGB);
+            var hasVisible = false;
+            for (i = 0; i < dup.layers.length; i++) {
+                if (dup.layers[i].visible) { hasVisible = true; break; }
+            }
+            if (dup.layers.length > 1) {
+                if (hasVisible) {
+                    _pickVisibleActive(dup);
+                    try { dup.mergeVisibleLayers(); } catch (e1) { try { dup.flatten(); } catch (e2) { } }
+                } else {
+                    try { dup.flatten(); } catch (e3) { }
+                }
+            } else {
+                try { dup.flatten(); } catch (e4) { }
+            }
+            var sz = _docSize(dup);
+            var x1 = Math.max(0, Math.round(Number(c.x))), y1 = Math.max(0, Math.round(Number(c.y)));
+            var x2 = Math.min(sz.w, x1 + Math.round(Number(c.w))), y2 = Math.min(sz.h, y1 + Math.round(Number(c.h)));
+            if (!(x2 - x1 >= 1) || !(y2 - y1 >= 1)) throw new Error('裁切范围无效');
+            dup.crop([UnitValue(x1, 'px'), UnitValue(y1, 'px'), UnitValue(x2, 'px'), UnitValue(y2, 'px')]);
+
+            var f = new File(outPath);
+            try { f.parent.create(); } catch (e5) { }
+            var opt = new PNGSaveOptions();
+            opt.interlaced = false;
+            dup.saveAs(f, opt, true);
+
+            var out = _docSize(dup);
+            dup.close(SaveOptions.DONOTSAVECHANGES);
+            app.activeDocument = src;
+            return _json({ ok: 1, path: String(f.fsName), w: out.w, h: out.h, x: x1, y: y1 });
+        } catch (e) {
+            try { dup.close(SaveOptions.DONOTSAVECHANGES); } catch (e6) { }
+            try { app.activeDocument = src; } catch (e7) { }
+            return 'ERR:' + e.message;
+        }
+    });
+}
+
+// 用当前选区建「显示选区」蒙版（ActionManager，PS 各版本通用）
+function _revealSelMask() {
+    var desc = new ActionDescriptor();
+    desc.putClass(charIDToTypeID('Nw  '), charIDToTypeID('Chnl'));
+    var ref = new ActionReference();
+    ref.putEnumerated(charIDToTypeID('Chnl'), charIDToTypeID('Chnl'), charIDToTypeID('Msk '));
+    desc.putReference(charIDToTypeID('At  '), ref);
+    desc.putEnumerated(charIDToTypeID('Usng'), charIDToTypeID('UsrM'), charIDToTypeID('RvlS'));
+    executeAction(charIDToTypeID('Mk  '), desc, DialogModes.NO);
+}
+
 // ---------- 单张回填（改图 / 文生图）----------
 // payload: {path, name}
 function placeSingle(payloadJson) {
@@ -198,6 +279,53 @@ function placeSingle(payloadJson) {
             });
         } catch (eL) {
             return _json({ ok: 0, msg: '置入失败: ' + eL.message });
+        }
+    });
+}
+
+// ---------- 局部改图回填（v0.4.0）----------
+// payload: {path, name, crop:{x,y,w,h}, sel:{x,y,w,h}, feather}
+// 编辑结果先缩放到裁切尺寸、对齐到裁切区域左上角，再用原选区做羽化蒙版：选区外一个像素都不动
+function placeLocal(payloadJson) {
+    return _wrap(function () {
+        if (app.documents.length === 0) return _json({ ok: 0, msg: '没有打开的文档' });
+        var doc = app.activeDocument;
+        var p = null, f = null, l = null, res, b, c, s, dx, dy, ds, x1, y1, x2, y2, feather;
+        try { p = eval('(' + payloadJson + ')'); } catch (e0) { p = null; }
+        if (!p || !p.path) return _json({ ok: 0, msg: '缺少图片路径' });
+        f = new File(p.path);
+        if (!f.exists) return _json({ ok: 0, msg: '文件不存在: ' + p.path });
+        c = p.crop; s = p.sel;
+        if (!c || !s) return _json({ ok: 0, msg: '缺少裁切/选区信息' });
+        try {
+            res = _importLayer(doc, f, String(p.name || 'Ming局部改图'), Math.round(Number(c.w)), Math.round(Number(c.h)));
+            l = res.layer;
+            b = l.bounds;
+            dx = Math.round(Number(c.x)) - b[0].as('px');
+            dy = Math.round(Number(c.y)) - b[1].as('px');
+            if (dx || dy) l.translate(UnitValue(dx, 'px'), UnitValue(dy, 'px'));
+            doc.activeLayer = l;
+
+            ds = _docSize(doc);
+            x1 = Math.max(0, Math.round(Number(s.x))); y1 = Math.max(0, Math.round(Number(s.y)));
+            x2 = Math.min(ds.w, x1 + Math.round(Number(s.w))); y2 = Math.min(ds.h, y1 + Math.round(Number(s.h)));
+            if (!(x2 - x1 >= 1) || !(y2 - y1 >= 1)) throw new Error('选区无效');
+            feather = Number(p.feather);
+            if (!(feather >= 0)) feather = 0;
+            if (feather > 40) feather = 40;
+
+            doc.selection.select([[x1, y1], [x1, y2], [x2, y2], [x2, y1]], SelectionType.REPLACE, feather, true);
+            _revealSelMask();
+            try { doc.selection.deselect(); } catch (eD2) { }
+            b = l.bounds;
+            return _json({
+                ok: 1, layer: l.name, masked: true, feather: feather,
+                w: Math.round(b[2].as('px') - b[0].as('px')),
+                h: Math.round(b[3].as('px') - b[1].as('px'))
+            });
+        } catch (eL) {
+            try { if (l) l.remove(); } catch (eR) { }
+            return _json({ ok: 0, msg: '局部置入失败: ' + eL.message });
         }
     });
 }
