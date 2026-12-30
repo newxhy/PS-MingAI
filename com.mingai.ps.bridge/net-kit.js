@@ -102,6 +102,34 @@
     return Buffer.concat(parts);
   }
 
+  /* ---------- 分层请求尺寸 ----------
+     实测（2026-12-30）：Design-Layer 不按字面输出 {w}x{h}，而是把输出面积吸附到
+     512² / 1024² / 2048² 三档（保持输入宽高比）：
+       输入 941×1672（1.57MP）→ 1536×2729（4.19MP 档）
+       输入 512x909 请求（0.47MP）→ 768×1364（1.05MP 档）
+       输入 512×512 → 512×512
+     所以别把原图尺寸直接丢给它（会顶到 2048² 档，4 倍输出 token，还容易生出平铺/重复）。
+     这里按文档面积选最接近的一档，换算成同比例的 {w}x{h} 发给接口；
+     返回后再由 host.jsx 缩放回文档像素尺寸，保证与画布严丝合缝。 */
+  var SIZE_BUCKETS = [512 * 512, 1024 * 1024, 2048 * 2048];
+
+  function layerRequestSize(w, h) {
+    w = Number(w); h = Number(h);
+    if (!(w > 0) || !(h > 0)) return 'auto';
+    var area = w * h, best = SIZE_BUCKETS[0], bestD = Infinity, i, d;
+    for (i = 0; i < SIZE_BUCKETS.length; i++) {
+      d = Math.abs(Math.log(SIZE_BUCKETS[i] / area));
+      if (d < bestD) { bestD = d; best = SIZE_BUCKETS[i]; }
+    }
+    var s = Math.sqrt(best / area);
+    var rw = Math.max(64, Math.round(w * s)), rh = Math.max(64, Math.round(h * s));
+    if (Math.min(rw, rh) < 512) {
+      var up = 512 / Math.min(rw, rh);
+      rw = Math.round(rw * up); rh = Math.round(rh * up);
+    }
+    return rw + 'x' + rh;
+  }
+
   /* /v1/images/edits 的文本字段（image[] 走文件字段单独拼） */
   function editsFields(model, prompt, size) {
     var out = [
@@ -167,6 +195,7 @@
     normalizeHost: normalizeHost,
     layerNames: layerNames,
     layerPlan: layerPlan,
+    layerRequestSize: layerRequestSize,
     buildMultipart: buildMultipart,
     editsFields: editsFields,
     generationsBody: generationsBody,

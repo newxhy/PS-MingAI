@@ -113,11 +113,18 @@ function exportDocPNG(outPath) {
     });
 }
 
-// 打开 PNG → 复制图层到目标文档 → 关掉 PNG；返回新图层
-function _importLayer(doc, file, name) {
+// 打开 PNG → 复制图层到目标文档 → 关掉 PNG；返回 { layer, sw, sh }
+// fitW/fitH：分层模型输出面积会吸附到 512²/1024²/2048² 档，尺寸常与文档不一致；
+// 先在打开的临时文档里缩放回文档像素尺寸再复制（PS 居中粘贴后刚好覆盖整幅画布）
+function _importLayer(doc, file, name, fitW, fitH) {
     var md = app.open(file);
-    var l = null;
+    var l = null, sw = 0, sh = 0, ms;
     try {
+        ms = _docSize(md);
+        sw = ms.w; sh = ms.h;
+        if (fitW && fitH && (sw !== fitW || sh !== fitH)) {
+            md.resizeImage(UnitValue(fitW, 'px'), UnitValue(fitH, 'px'), md.resolution, ResampleMethod.BICUBICSHARPER);
+        }
         l = md.activeLayer.duplicate(doc, ElementPlacement.PLACEATBEGINNING);
     } finally {
         try { md.close(SaveOptions.DONOTSAVECHANGES); } catch (eC) { }
@@ -128,19 +135,21 @@ function _importLayer(doc, file, name) {
     // RGB 无 alpha 的 PNG 打开是背景层，不解锁会导致后续移动/选区报错
     try { l.isBackgroundLayer = false; } catch (eB) { }
     l.name = name;
-    return l;
+    return { layer: l, sw: sw, sh: sh };
 }
 
 // ---------- 分层结果入组 ----------
-// payload: {group:"Ming分层_…", layers:[{path,name}]}，layers 自下而上（背景在前、最前最后）
-// 任一层失败整组回滚，不留半套图层
+// payload: {group:"Ming分层_…", docW, docH, layers:[{path,name}]}，layers 自下而上（背景在前、最前最后）
+// 任一层失败整组回滚，不留半套图层；尺寸与文档不符的层会先缩放到 docW×docH 再入组
 function placeGroup(payloadJson) {
     return _wrap(function () {
         if (app.documents.length === 0) return _json({ ok: 0, msg: '没有打开的文档' });
         var doc = app.activeDocument;
-        var p = null, i, spec, ln, f, l, errs = [], names = [];
+        var p = null, i, spec, ln, f, l, errs = [], names = [], fits = [], fitW, fitH, res;
         try { p = eval('(' + payloadJson + ')'); } catch (e0) { p = null; }
         if (!p || !p.layers || !p.layers.length) return _json({ ok: 0, msg: '没有图层清单' });
+        fitW = Math.round(Number(p.docW) || _docSize(doc).w);
+        fitH = Math.round(Number(p.docH) || _docSize(doc).h);
 
         var grp = doc.layerSets.add();
         grp.name = String(p.group || 'Ming分层');
@@ -150,7 +159,9 @@ function placeGroup(payloadJson) {
             f = new File(spec.path);
             if (!f.exists) { errs.push(ln + ': 文件不存在'); continue; }
             try {
-                l = _importLayer(doc, f, ln);
+                res = _importLayer(doc, f, ln, fitW, fitH);
+                l = res.layer;
+                if (res.sw !== fitW || res.sh !== fitH) fits.push(res.sw + 'x' + res.sh);
                 l.move(grp, ElementPlacement.INSIDE);
                 names.push(ln);
             } catch (eL) { errs.push(ln + ': ' + eL.message); }
@@ -161,7 +172,8 @@ function placeGroup(payloadJson) {
         }
         grp.visible = true;
         try { doc.activeLayer = grp; } catch (eA) { }
-        return _json({ ok: 1, n: names.length, group: grp.name, layers: names.join(' | '), errors: '' });
+        return _json({ ok: 1, n: names.length, group: grp.name, layers: names.join(' | '),
+            fit: fits.length ? (fits[0] + '→' + fitW + 'x' + fitH) : '', errors: '' });
     });
 }
 
@@ -177,7 +189,7 @@ function placeSingle(payloadJson) {
         f = new File(p.path);
         if (!f.exists) return _json({ ok: 0, msg: '文件不存在: ' + p.path });
         try {
-            l = _importLayer(doc, f, String(p.name || 'Ming回填'));
+            l = _importLayer(doc, f, String(p.name || 'Ming回填')).layer;
             var b = l.bounds;
             return _json({
                 ok: 1, layer: l.name,

@@ -111,5 +111,22 @@ t('hasModel：大小写不敏感', () => {
   assert.strictEqual(N.hasModel({}, 'x'), false);
 });
 
+t('layerRequestSize：按文档面积选 512²/1024²/2048² 档并保持宽高比', () => {
+  // 实测 941×1672（1.57MP，靠近 1024² 档）→ 约 768×1364，而不是原尺寸
+  const a = N.layerRequestSize(941, 1672).split('x').map(Number);
+  assert.ok(Math.abs(a[0] - 768) <= 4 && Math.abs(a[1] - 1364) <= 6, 'got ' + a.join('x'));
+  // 1024×1024 正好落在 1024² 档，原样发
+  assert.strictEqual(N.layerRequestSize(1024, 1024), '1024x1024');
+  // 大图（4.2MP，靠近 2048² 档）→ 约 1448×2896
+  const b = N.layerRequestSize(1448, 2896).split('x').map(Number);
+  assert.ok(b[0] >= 1400 && b[0] <= 1500, 'got ' + b.join('x'));
+  // 小图不能低于模型下限 512
+  const c = N.layerRequestSize(200, 300).split('x').map(Number);
+  assert.ok(Math.min(c[0], c[1]) >= 512, 'got ' + c.join('x'));
+  // 缺失尺寸回退 auto
+  assert.strictEqual(N.layerRequestSize(0, 100), 'auto');
+  assert.strictEqual(N.layerRequestSize(undefined, undefined), 'auto');
+});
+
 console.log('\nnet-kit: ' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);

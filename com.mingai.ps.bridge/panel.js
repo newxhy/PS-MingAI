@@ -336,12 +336,13 @@
     if (!pv.canLayer) { setStatus('当前平台没有分层模型', 'warn'); return; }
     if (!state.key) { setStatus('先填 API Key', 'bad'); return; }
     var prompt = String($('layerPrompt').value || '').trim() || '分三层';
-    var size = String($('layerSize').value || '').trim() || 'auto';
+    var wantSize = String($('layerSize').value || '').trim() || 'auto';
     var ts = stamp();
     ensureTmp();
     var srcPath = pathMod.join(TMP, 'src_' + ts + '.png');
     var tmpFiles = [srcPath];
     var t0 = Date.now();
+    var docW = 0, docH = 0, reqSize = wantSize;
     var tick;
     setBusy(true);
     setStatus('① 导出当前文档…');
@@ -350,13 +351,17 @@
       .then(function (raw) {
         var j = parseHost(raw);
         if (!j.ok) throw new Error(j.msg || '导出失败');
-        logLine('export ' + j.w + '×' + j.h + ' → ' + j.path);
-        setStatus('② AI 正在拆分图层（约 40–180 秒，别动 PS）…');
+        docW = Number(j.w) || 0; docH = Number(j.h) || 0;
+        // auto：按文档面积选最接近的 512²/1024²/2048² 档位（模型只认这三档，直接传原尺寸会被顶到最大档）
+        if (!wantSize || wantSize === 'auto') reqSize = N.layerRequestSize(docW, docH);
+        logLine('export ' + docW + '×' + docH + ' → ' + j.path);
+        logLine('req size ' + reqSize + (reqSize !== wantSize ? ' (doc ' + docW + '×' + docH + ')' : ''));
+        setStatus('② AI 正在拆分图层（约 20–60 秒，别动 PS）…');
         tick = setInterval(function () {
           setStatus('② AI 正在拆分图层… ' + Math.round((Date.now() - t0) / 1000) + 's');
         }, 1000);
         var data = fs.readFileSync(srcPath);
-        var fields = N.editsFields(pv.layerModel, prompt, size);
+        var fields = N.editsFields(pv.layerModel, prompt, reqSize);
         var up = [{ field: 'image[]', filename: 'source.png', contentType: 'image/png', data: data }];
         return apiPostMultipart('/v1/images/edits', fields, up, TIMEOUT_MS);
       })
@@ -365,7 +370,7 @@
         var imgs = N.parseImages(res);
         logLine('layers ' + imgs.length + ' · ' + ((Date.now() - t0) / 1000).toFixed(1) + 's');
         var plan = N.layerPlan(imgs.length);
-        var payload = { group: 'Ming分层_' + ts, layers: [] };
+        var payload = { group: 'Ming分层_' + ts, docW: docW, docH: docH, layers: [] };
         var i, lp;
         for (i = 0; i < imgs.length; i++) {
           lp = pathMod.join(TMP, 'layer_' + i + '.png');
@@ -382,6 +387,7 @@
         var r = parseHost(raw);
         if (!r.ok) throw new Error((r.msg || '置入失败') + (r.errors ? '：' + r.errors : ''));
         logLine('group ok ' + r.n + ' layers · ' + r.layers);
+        if (r.fit) logLine('resized ' + r.fit);
         setStatus('分层完成：组「' + r.group + '」· ' + r.n + ' 层（' + ((Date.now() - t0) / 1000).toFixed(1) + 's）', 'ok');
         return refreshDoc();
       })
