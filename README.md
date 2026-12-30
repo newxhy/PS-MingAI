@@ -42,7 +42,7 @@ Key 申请：百灵 `https://chat.ant-ling.com/platform/api`；DTMaaS `https://m
 
 ```
 com.mingai.ps.bridge/
-  CSXS/manifest.xml   CEP 扩展清单（id com.mingai.ps.bridge，v0.1.0）
+  CSXS/manifest.xml   CEP 扩展清单（id com.mingai.ps.bridge，v0.2.0）
   index.html / styles.css
   net-kit.js          纯逻辑：平台预设、层序规划、multipart 拼装、响应解析、错误文案（Node 可 require）
   panel.js            面板：设置、导出/上传/落盘/回填流程、临时文件清理
@@ -50,9 +50,21 @@ com.mingai.ps.bridge/
   api.ps1             备用系统通道：Photoshop 直连被拦（connect EACCES）时由系统子进程发请求，Key 走环境变量 MINGAI_KEY
 tools/
   probe-api.js        命令行探测 Key 与模型在架情况（不需要 PS）
-  qa/net-kit.test.js  单测（11 项）
+  qa/net-kit.test.js  单测（12 项）
+  package.py          打包：生成 dist/PS-MingAI-v*.zip（扩展目录 + 安装.bat + README + LICENSE）
 安装.bat
 ```
+
+## 费用（百灵 2026-12-30 账单实测）
+
+按**输出的图片张数**计费，与分辨率档位无关（不按 token）：
+
+| 项目 | 单价 | 说明 |
+|---|---|---|
+| `Ming-Image-0.1-Design-Layer` | **¥0.03 / 层** | 分 3 层 ¥0.09、2 层 ¥0.06、4 层 ¥0.12（按输出层数计） |
+| `Ming-Image-0.2-Design`（改图 / 文生图） | **¥0.03 / 张** | 每次调用 1 张 |
+
+当天 12 次调用（7 次分层共 21 层 + 5 次生图/改图）合计 **¥0.81**，全部走赠送余额，现金余额 0。
 
 ## 验收
 
@@ -66,7 +78,14 @@ node tools/probe-api.js antling sk-xxx      # 或 dtmaas
 
 ## 状态与待办
 
-- **已做**：仓库骨架、两个平台预设、multipart 传输、分层/改图/文生图三条链路、整组回滚、临时文件清理、11 项单测全过、语法检查全过。
-- **未验证**：还没有真实 Key，没跑过真实接口；Photoshop 侧 `exportDocPNG / placeGroup / placeSingle` **没实机点过**（API 照旧仓库已验收的 `duplicate → close → move` 写法重写）。
-- **v0.1 简化**：分层输出尺寸与文档尺寸不一致时，图层按自身像素置入（不缩放、不平移）；未做按选区/单图层导出（只导整幅可见合成）；改图未支持多参考图。
+- **已验证（2026-12-30，百灵 sk-studio-… key，PS 2022 23.5）**：
+  - `GET /v1/models`、Design-Layer 分层（512 实测 4 层、941×1672 实测 3 层）、0.2-Design 改图、0.2-Design 文生图全部跑通；
+  - 面板导出 → multipart 上传 → 落盘 → PS 建组回填实机通过（分层组 `Ming分层_*` 三层位次正确；改图/文生图回填为新图层，见 720×1280 / 1824×2432 输出）；
+  - PS 进程直连外网被安全软件拦（connect EACCES），自动降级 `api.ps1` 系统通道实测可用；
+  - 分层输出尺寸吸附到 512²/1024²/2048² 档，面板按文档选档、置入前缩放回文档像素。
+- **已知限制**：
+  - 输出尺寸由模型按档位决定、不保证等于请求（分层：941×1672 → 768×1364 档换算；改图：512×512 → 1024×1024、941×1672 → 720×1280；文生图 1024x1024 实测返回 1824×2432），改图/文生图按模型输出像素直接回填，不缩放；
+  - 只导整幅可见合成，未做按选区/单图层导出；改图只传 1 张参考图；
+  - 未接视觉分析（Ling-3.3-flash）做提示词辅助；分层层数只用 `prompt` 引导；
+  - DTMaaS 平台只配了预设，未用真实 key 验证。
 - **下一步**：拿 Key 跑 `probe-api.js` → 实测 512 分层看返回张数/顺序/耗时 → PS 里点一遍三条链路 → 再定是否加：输出尺寸对齐文档、选区/单层导出、多参考图、视觉模型 `Ling-3.3-flash` 写分层指令。
