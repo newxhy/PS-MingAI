@@ -1,6 +1,6 @@
 #target photoshop
 /* ============================================================
-   Ming 分层回填 —— Photoshop host script
+   PS MingAI —— Photoshop host script
    所有函数返回字符串（JSON 或状态码），供面板 evalScript 调用
    ============================================================ */
 

@@ -4,7 +4,7 @@
 'use strict';
 const https = require('https');
 const path = require('path');
-const N = require(path.join(__dirname, '..', 'com.minglayer.ps.bridge', 'net-kit.js'));
+const N = require(path.join(__dirname, '..', 'com.mingai.ps.bridge', 'net-kit.js'));
 
 const provId = process.argv[2] || 'antling';
 const key = process.argv[3] || process.env.MLB_KEY || '';

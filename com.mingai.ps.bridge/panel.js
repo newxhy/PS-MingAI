@@ -1,5 +1,5 @@
 /* ============================================================
-   Ming 分层回填 v0.1.0
+   PS MingAI v0.1.0
    面板 → Node(https) → 蚂蚁百灵 / 蚂蚁数科 DTMaaS → 本地 PNG → PS(JSX) 建组回填
    ============================================================ */
 (function () {
@@ -12,7 +12,7 @@
   var Buffer = require('buffer').Buffer;
   var N = window.MingNet;
 
-  var TMP = pathMod.join(os.tmpdir(), 'MingLayerBridge');
+  var TMP = pathMod.join(os.tmpdir(), 'PSMingAI');
   var TIMEOUT_MS = 300000;
 
   var state = {
@@ -141,7 +141,7 @@
   }
 
   function apiPostMultipart(reqPath, fields, files, timeoutMs) {
-    var boundary = '----MingLayerBoundary' + Date.now().toString(16) + Math.floor(Math.random() * 0x100000).toString(16);
+    var boundary = '----PSMingAIBoundary' + Date.now().toString(16) + Math.floor(Math.random() * 0x100000).toString(16);
     var buf = N.buildMultipart(boundary, fields, files);
     return apiRequest('POST', reqPath, { 'Content-Type': 'multipart/form-data; boundary=' + boundary }, buf, timeoutMs);
   }

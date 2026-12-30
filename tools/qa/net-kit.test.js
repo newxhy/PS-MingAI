@@ -1,8 +1,8 @@
-/* ps-Ming-layer-bridge 纯逻辑单测：node tools/qa/net-kit.test.js */
+/* PS-MingAI 纯逻辑单测：node tools/qa/net-kit.test.js */
 'use strict';
 const assert = require('assert');
 const path = require('path');
-const N = require(path.join(__dirname, '..', '..', 'com.minglayer.ps.bridge', 'net-kit.js'));
+const N = require(path.join(__dirname, '..', '..', 'com.mingai.ps.bridge', 'net-kit.js'));
 
 let pass = 0, fail = 0;
 function t(name, fn) {

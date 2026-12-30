@@ -1,4 +1,4 @@
-# ps-Ming-layer-bridge
+# PS-MingAI
 
 Photoshop CEP 面板：把当前文档送 **Ming-Image Design-Layer** 拆成多层透明 PNG，按「第 1 张=最前层、最后一张=背景」自动建图层组回填；另带 **Ming-Image 改图 / 文生图** 单张回填。纯 Node + CEP，没有本地 Python 服务、没有模型权重、不开端口。
 
@@ -29,8 +29,8 @@ Photoshop CEP 面板：把当前文档送 **Ming-Image Design-Layer** 拆成多�
 
 ## 安装
 
-1. 双击 `安装.bat`（复制 `com.minglayer.ps.bridge` 到 `%APPDATA%\Adobe\CEP\extensions\`，并打开 CEP 侧载开关 `PlayerDebugMode`）。
-2. 完全退出并重启 Photoshop，菜单 **窗口 → 扩展功能 → Ming 分层回填**。
+1. 双击 `安装.bat`（复制 `com.mingai.ps.bridge` 到 `%APPDATA%\Adobe\CEP\extensions\`，并打开 CEP 侧载开关 `PlayerDebugMode`）。
+2. 完全退出并重启 Photoshop，菜单 **窗口 → 扩展功能 → PS MingAI**。
 3. 面板里选平台 → 填 Key（按平台分别存本机 localStorage）→「测试连接」→ 打开文档点「AI 智能分层」。
 
 Key 申请：百灵 `https://chat.ant-ling.com/platform/api`；DTMaaS `https://maas.antdigital.com`。
@@ -38,8 +38,8 @@ Key 申请：百灵 `https://chat.ant-ling.com/platform/api`；DTMaaS `https://m
 ## 目录
 
 ```
-com.minglayer.ps.bridge/
-  CSXS/manifest.xml   CEP 扩展清单（id com.minglayer.ps.bridge，v0.1.0）
+com.mingai.ps.bridge/
+  CSXS/manifest.xml   CEP 扩展清单（id com.mingai.ps.bridge，v0.1.0）
   index.html / styles.css
   net-kit.js          纯逻辑：平台预设、层序规划、multipart 拼装、响应解析、错误文案（Node 可 require）
   panel.js            面板：设置、导出/上传/落盘/回填流程、临时文件清理
@@ -53,9 +53,9 @@ tools/
 ## 验收
 
 ```bash
-node --check com.minglayer.ps.bridge/net-kit.js
-node --check com.minglayer.ps.bridge/panel.js
-tail -n +2 com.minglayer.ps.bridge/host.jsx > /tmp/host_check.js && node --check /tmp/host_check.js
+node --check com.mingai.ps.bridge/net-kit.js
+node --check com.mingai.ps.bridge/panel.js
+tail -n +2 com.mingai.ps.bridge/host.jsx > /tmp/host_check.js && node --check /tmp/host_check.js
 node tools/qa/net-kit.test.js
 node tools/probe-api.js antling sk-xxx      # 或 dtmaas
 ```

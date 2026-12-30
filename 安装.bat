@@ -1,8 +1,8 @@
 @echo off
 chcp 65001 >nul
-set DEST=%APPDATA%\Adobe\CEP\extensions\com.minglayer.ps.bridge
+set DEST=%APPDATA%\Adobe\CEP\extensions\com.mingai.ps.bridge
 echo.
-echo  Ming 分层回填 —— 安装
+echo  PS MingAI —— 安装
 echo  目标: %DEST%
 echo.
 
@@ -11,7 +11,7 @@ if exist "%DEST%" (
   rd /s /q "%DEST%"
 )
 
-xcopy /E /I /Y "%~dp0com.minglayer.ps.bridge" "%DEST%" >nul
+xcopy /E /I /Y "%~dp0com.mingai.ps.bridge" "%DEST%" >nul
 if errorlevel 1 (
   echo  [失败] 复制文件失败，请确认没有以管理员身份运行冲突的程序。
   pause
@@ -28,6 +28,6 @@ echo.
 echo  下一步：
 echo   1. 完全退出 Photoshop（不是关窗口，是退出程序）
 echo   2. 重新打开 Photoshop，打开一张图
-echo   3. 菜单 窗口 - 扩展功能 - Ming 分层回填
+echo   3. 菜单 窗口 - 扩展功能 - PS MingAI
 echo.
 pause

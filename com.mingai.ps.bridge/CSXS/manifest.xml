@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="UTF-8" standalone="no"?>
-<ExtensionManifest Version="7.0" ExtensionBundleId="com.minglayer.ps.bridge"
+<ExtensionManifest Version="7.0" ExtensionBundleId="com.mingai.ps.bridge"
     ExtensionBundleVersion="0.1.0"
-    ExtensionBundleName="MingLayerBridge"
+    ExtensionBundleName="PSMingAI"
     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
 
     <ExtensionList>
-        <Extension Id="com.minglayer.ps.bridge.panel" Version="0.1.0" />
+        <Extension Id="com.mingai.ps.bridge.panel" Version="0.1.0" />
     </ExtensionList>
 
     <ExecutionEnvironment>
@@ -22,7 +22,7 @@
     </ExecutionEnvironment>
 
     <DispatchInfoList>
-        <Extension Id="com.minglayer.ps.bridge.panel">
+        <Extension Id="com.mingai.ps.bridge.panel">
             <DispatchInfo>
                 <Resources>
                     <MainPath>./index.html</MainPath>
@@ -40,7 +40,7 @@
                 </Lifecycle>
                 <UI>
                     <Type>Panel</Type>
-                    <Menu>Ming 分层回填</Menu>
+                    <Menu>PS MingAI</Menu>
                     <Geometry>
                         <Size>
                             <Height>760</Height>
