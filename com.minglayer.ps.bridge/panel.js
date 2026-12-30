@@ -1,0 +1,397 @@
+/* ============================================================
+   Ming 分层回填 v0.1.0
+   面板 → Node(https) → 蚂蚁百灵 / 蚂蚁数科 DTMaaS → 本地 PNG → PS(JSX) 建组回填
+   ============================================================ */
+(function () {
+  'use strict';
+
+  var fs = require('fs');
+  var pathMod = require('path');
+  var os = require('os');
+  var https = require('https');
+  var Buffer = require('buffer').Buffer;
+  var N = window.MingNet;
+
+  var TMP = pathMod.join(os.tmpdir(), 'MingLayerBridge');
+  var TIMEOUT_MS = 300000;
+
+  var state = {
+    provId: 'antling',
+    host: 'api.ant-ling.com',
+    key: '',
+    busy: false,
+    doc: null
+  };
+
+  function $(id) { return document.getElementById(id); }
+
+  function logLine(msg) {
+    try {
+      var box = $('logBox');
+      var t = new Date();
+      var p2 = function (n) { return (n < 10 ? '0' : '') + n; };
+      var line = p2(t.getHours()) + ':' + p2(t.getMinutes()) + ':' + p2(t.getSeconds()) + ' ' + msg;
+      box.textContent = line + (box.textContent ? '\n' + box.textContent : '');
+      var lines = box.textContent.split('\n');
+      if (lines.length > 30) box.textContent = lines.slice(0, 30).join('\n');
+      box.scrollTop = 0;
+    } catch (e) { }
+  }
+
+  function setStatus(msg, type) {
+    var el = $('status');
+    el.textContent = msg;
+    el.className = 'status' + (type ? ' ' + type : '');
+  }
+
+  function curProv() { return N.provider(state.provId); }
+
+  function ensureTmp() {
+    if (!fs.existsSync(TMP)) { try { fs.mkdirSync(TMP); } catch (e) { } }
+  }
+
+  function stamp() {
+    var d = new Date();
+    var p2 = function (n) { return (n < 10 ? '0' : '') + n; };
+    return d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()) + '-' +
+      p2(d.getHours()) + p2(d.getMinutes()) + p2(d.getSeconds());
+  }
+
+  // ---------- PS host ----------
+  function hostEval(js, timeout) {
+    return new Promise(function (resolve) {
+      if (!window.__adobe_cep__) { resolve('ERR:no-cep'); return; }
+      var done = false;
+      var timer = setTimeout(function () {
+        if (done) return;
+        done = true;
+        resolve('ERR:PS 响应超时');
+      }, timeout || 15000);
+      try {
+        window.__adobe_cep__.evalScript(js, function (r) {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          resolve(String(r));
+        });
+      } catch (e) {
+        clearTimeout(timer);
+        if (!done) { done = true; resolve('ERR:' + e.message); }
+      }
+    });
+  }
+
+  function parseHost(raw) {
+    var s = String(raw === undefined || raw === null ? '' : raw).trim();
+    if (s.charAt(0) === '{') { try { return JSON.parse(s); } catch (e) { } }
+    throw new Error(s || 'Photoshop 没有返回内容');
+  }
+
+  function refreshDoc() {
+    return hostEval('getInfo()', 8000).then(function (raw) {
+      try {
+        var j = JSON.parse(raw);
+        state.doc = j;
+        $('docInfo').textContent = j.doc ? (j.name + ' · ' + j.w + '×' + j.h) : 'Photoshop 里没有打开的文档';
+      } catch (e) {
+        $('docInfo').textContent = '未连接 Photoshop';
+      }
+      return state.doc;
+    });
+  }
+
+  // ---------- HTTP ----------
+  function apiRequest(method, reqPath, extraHeaders, bodyBuf, timeoutMs) {
+    return new Promise(function (resolve, reject) {
+      var headers = { 'Authorization': 'Bearer ' + state.key };
+      var k;
+      for (k in extraHeaders) if (extraHeaders.hasOwnProperty(k)) headers[k] = extraHeaders[k];
+      if (bodyBuf) headers['Content-Length'] = bodyBuf.length;
+      var req = https.request({
+        hostname: state.host,
+        port: 443,
+        path: reqPath,
+        method: method,
+        headers: headers
+      }, function (res) {
+        var chunks = [];
+        res.on('data', function (c) { chunks.push(c); });
+        res.on('end', function () {
+          var text = Buffer.concat(chunks).toString('utf8');
+          if (res.statusCode >= 200 && res.statusCode < 300) {
+            try { resolve(JSON.parse(text)); }
+            catch (e) { reject(new Error('返回不是 JSON：' + text.slice(0, 120))); }
+          } else {
+            reject(new Error(N.apiError(res.statusCode, text)));
+          }
+        });
+      });
+      req.on('error', function (e) { reject(new Error('网络错误：' + (e && e.message ? e.message : e))); });
+      req.setTimeout(timeoutMs || TIMEOUT_MS, function () {
+        req.destroy(new Error('请求超时（' + Math.round((timeoutMs || TIMEOUT_MS) / 1000) + 's）'));
+      });
+      if (bodyBuf) req.write(bodyBuf);
+      req.end();
+    });
+  }
+
+  function apiPostJson(reqPath, obj, timeoutMs) {
+    var buf = Buffer.from(JSON.stringify(obj), 'utf8');
+    return apiRequest('POST', reqPath, { 'Content-Type': 'application/json' }, buf, timeoutMs);
+  }
+
+  function apiPostMultipart(reqPath, fields, files, timeoutMs) {
+    var boundary = '----MingLayerBoundary' + Date.now().toString(16) + Math.floor(Math.random() * 0x100000).toString(16);
+    var buf = N.buildMultipart(boundary, fields, files);
+    return apiRequest('POST', reqPath, { 'Content-Type': 'multipart/form-data; boundary=' + boundary }, buf, timeoutMs);
+  }
+
+  // ---------- 状态与开关 ----------
+  function setBusy(v) {
+    state.busy = !!v;
+    $('layerBtn').disabled = state.busy || !curProv().canLayer;
+    $('testBtn').disabled = state.busy;
+    $('keySave').disabled = state.busy;
+    updateImgBtn();
+  }
+
+  function updateImgBtn() {
+    var pv = curProv();
+    var mode = $('imgMode').value;
+    $('imgBtn').disabled = state.busy || (mode === 'edit' && !pv.canEdit);
+    if (mode === 'edit') {
+      $('imgHint').textContent = pv.canEdit
+        ? '参考图 = 当前文档整幅导出（可见层合并）。模型：' + pv.imageModel
+        : '当前平台（' + pv.label + '）没有可用的改图模型，请改用文生图，或切到蚂蚁百灵（Ming-Image-0.2-Design）。';
+    } else {
+      $('imgHint').textContent = '模型：' + pv.imageModel + '（只支持 ≥1K 尺寸，如 1024x1024）';
+    }
+  }
+
+  function applyProvider(id) {
+    state.provId = N.PROVIDERS[id] ? id : 'antling';
+    var pv = curProv();
+    state.host = N.normalizeHost(pv.host);
+    $('provSel').value = state.provId;
+    $('baseUrl').value = state.host;
+    $('provNote').textContent = pv.note + ' · Key 申请：' + pv.keyUrl;
+
+    try {
+      state.key = localStorage.getItem('mlb_key_' + state.provId) || '';
+      localStorage.setItem('mlb_provider', state.provId);
+    } catch (e) { state.key = ''; }
+    $('keyInput').value = state.key;
+    $('keyState').textContent = state.key ? '已保存（本机）' : '未保存';
+
+    $('layerPrompt').placeholder = pv.layerModel;
+    updateImgBtn();
+    $('layerBtn').disabled = state.busy || !pv.canLayer;
+  }
+
+  // ---------- 操作：测试连接 ----------
+  function testConn() {
+    if (state.busy) return;
+    if (!state.key) { setStatus('先填 API Key', 'bad'); return; }
+    if (!state.host) { setStatus('先填网关', 'bad'); return; }
+    var pv = curProv();
+    setStatus('测试连接 ' + state.host + ' …');
+    apiRequest('GET', '/v1/models', {}, null, 20000).then(function (j) {
+      var list = (j && j.data) || [];
+      var hasLayer = N.hasModel(j, pv.layerModel);
+      var hasImg = N.hasModel(j, pv.imageModel);
+      var ok = hasLayer && hasImg;
+      setStatus('连接成功：' + list.length + ' 个模型；分层模型' + (hasLayer ? '在架' : '不在返回清单') +
+        '，生图模型' + (hasImg ? '在架' : '不在返回清单'), ok ? 'ok' : 'warn');
+      logLine('models ' + pv.layerModel + '=' + hasLayer + ' ' + pv.imageModel + '=' + hasImg);
+    }).catch(function (e) {
+      setStatus('连接失败：' + e.message, 'bad');
+    });
+  }
+
+  // ---------- 操作：AI 分层 ----------
+  function layerRun() {
+    if (state.busy) return;
+    var pv = curProv();
+    if (!pv.canLayer) { setStatus('当前平台没有分层模型', 'warn'); return; }
+    if (!state.key) { setStatus('先填 API Key', 'bad'); return; }
+    var prompt = String($('layerPrompt').value || '').trim() || '分三层';
+    var size = String($('layerSize').value || '').trim() || 'auto';
+    var ts = stamp();
+    ensureTmp();
+    var srcPath = pathMod.join(TMP, 'src_' + ts + '.png');
+    var tmpFiles = [srcPath];
+    var t0 = Date.now();
+    var tick;
+    setBusy(true);
+    setStatus('① 导出当前文档…');
+
+    hostEval('exportDocPNG(' + JSON.stringify(srcPath) + ')', 60000)
+      .then(function (raw) {
+        var j = parseHost(raw);
+        if (!j.ok) throw new Error(j.msg || '导出失败');
+        logLine('export ' + j.w + '×' + j.h + ' → ' + j.path);
+        setStatus('② AI 正在拆分图层（约 40–180 秒，别动 PS）…');
+        tick = setInterval(function () {
+          setStatus('② AI 正在拆分图层… ' + Math.round((Date.now() - t0) / 1000) + 's');
+        }, 1000);
+        var data = fs.readFileSync(srcPath);
+        var fields = N.editsFields(pv.layerModel, prompt, size);
+        var up = [{ field: 'image[]', filename: 'source.png', contentType: 'image/png', data: data }];
+        return apiPostMultipart('/v1/images/edits', fields, up, TIMEOUT_MS);
+      })
+      .then(function (res) {
+        if (tick) { clearInterval(tick); tick = null; }
+        var imgs = N.parseImages(res);
+        logLine('layers ' + imgs.length + ' · ' + ((Date.now() - t0) / 1000).toFixed(1) + 's');
+        var plan = N.layerPlan(imgs.length);
+        var payload = { group: 'Ming分层_' + ts, layers: [] };
+        var i, lp;
+        for (i = 0; i < imgs.length; i++) {
+          lp = pathMod.join(TMP, 'layer_' + i + '.png');
+          fs.writeFileSync(lp, imgs[i].buf);
+          tmpFiles.push(lp);
+        }
+        for (i = 0; i < plan.length; i++) {
+          payload.layers.push({ path: pathMod.join(TMP, plan[i].file), name: plan[i].name });
+        }
+        setStatus('③ 置入 Photoshop 图层组…');
+        return hostEval('placeGroup(' + JSON.stringify(JSON.stringify(payload)) + ')', 60000);
+      })
+      .then(function (raw) {
+        var r = parseHost(raw);
+        if (!r.ok) throw new Error((r.msg || '置入失败') + (r.errors ? '：' + r.errors : ''));
+        logLine('group ok ' + r.n + ' layers · ' + r.layers);
+        setStatus('分层完成：组「' + r.group + '」· ' + r.n + ' 层（' + ((Date.now() - t0) / 1000).toFixed(1) + 's）', 'ok');
+        return refreshDoc();
+      })
+      .catch(function (e) {
+        logLine('err ' + (e && e.message ? e.message : e));
+        setStatus('分层失败：' + (e && e.message ? e.message : e), 'bad');
+      })
+      .then(function () {
+        if (tick) clearInterval(tick);
+        cleanup(tmpFiles);
+        setBusy(false);
+      });
+  }
+
+  // ---------- 操作：改图 / 文生图 ----------
+  function imgRun() {
+    if (state.busy) return;
+    var pv = curProv();
+    var mode = $('imgMode').value;
+    if (mode === 'edit' && !pv.canEdit) { setStatus('当前平台没有可用的改图模型', 'warn'); return; }
+    if (!state.key) { setStatus('先填 API Key', 'bad'); return; }
+    var prompt = String($('imgPrompt').value || '').trim();
+    if (!prompt) { setStatus('先写提示词', 'bad'); return; }
+    var size = String($('imgSize').value || '').trim() || 'auto';
+    var ts = stamp();
+    ensureTmp();
+    var tmpFiles = [];
+    var t0 = Date.now();
+    setBusy(true);
+
+    var chain;
+    if (mode === 'edit') {
+      var refPath = pathMod.join(TMP, 'ref_' + ts + '.png');
+      tmpFiles.push(refPath);
+      setStatus('① 导出参考图…');
+      chain = hostEval('exportDocPNG(' + JSON.stringify(refPath) + ')', 60000)
+        .then(function (raw) {
+          var j = parseHost(raw);
+          if (!j.ok) throw new Error(j.msg || '导出失败');
+          logLine('ref ' + j.w + '×' + j.h);
+          setStatus('② AI 改图中… ' + Math.round((Date.now() - t0) / 1000) + 's');
+          var data = fs.readFileSync(refPath);
+          var fields = N.editsFields(pv.imageModel, prompt, size);
+          var up = [{ field: 'image[]', filename: 'ref.png', contentType: 'image/png', data: data }];
+          return apiPostMultipart('/v1/images/edits', fields, up, TIMEOUT_MS);
+        });
+    } else {
+      setStatus('AI 生成中…');
+      chain = apiPostJson('/v1/images/generations', N.generationsBody(pv.imageModel, prompt, size), TIMEOUT_MS);
+    }
+
+    chain.then(function (res) {
+      var imgs = N.parseImages(res);
+      var outPath = pathMod.join(TMP, 'out_' + ts + '.png');
+      fs.writeFileSync(outPath, imgs[0].buf);
+      tmpFiles.push(outPath);
+      logLine('image ok · ' + ((Date.now() - t0) / 1000).toFixed(1) + 's');
+      setStatus('② 回填 Photoshop…');
+      var payload = { path: outPath, name: 'Ming' + (mode === 'edit' ? '改图' : '生图') + '_' + ts };
+      return hostEval('placeSingle(' + JSON.stringify(JSON.stringify(payload)) + ')', 60000);
+    }).then(function (raw) {
+      var r = parseHost(raw);
+      if (!r.ok) throw new Error(r.msg || '置入失败');
+      logLine('placed ' + r.layer + ' ' + r.w + '×' + r.h);
+      setStatus('完成：新图层「' + r.layer + '」（' + r.w + '×' + r.h + '）· ' + ((Date.now() - t0) / 1000).toFixed(1) + 's', 'ok');
+      return refreshDoc();
+    }).catch(function (e) {
+      logLine('err ' + (e && e.message ? e.message : e));
+      setStatus((mode === 'edit' ? '改图' : '生图') + '失败：' + (e && e.message ? e.message : e), 'bad');
+    }).then(function () {
+      cleanup(tmpFiles);
+      setBusy(false);
+    });
+  }
+
+  function cleanup(list) {
+    var i, p;
+    for (i = 0; i < list.length; i++) {
+      p = list[i];
+      try { if (p && fs.existsSync(p)) fs.unlinkSync(p); } catch (e) { }
+    }
+  }
+
+  // ---------- 启动 ----------
+  function boot() {
+    if (!window.__adobe_cep__) { setStatus('不在 Photoshop 里（没有 CEP 环境）', 'bad'); }
+    if (!N) { setStatus('net-kit.js 没加载成功', 'bad'); return; }
+    $('ver').textContent = 'v' + N.VERSION;
+
+    var ids = ['antling', 'dtmaas'];
+    var sel = $('provSel'), i, o;
+    for (i = 0; i < ids.length; i++) {
+      o = document.createElement('option');
+      o.value = ids[i];
+      o.textContent = N.PROVIDERS[ids[i]].label;
+      sel.appendChild(o);
+    }
+    var dl = $('layerPrompts'), opt;
+    for (i = 0; i < N.LAYER_PROMPTS.length; i++) {
+      opt = document.createElement('option');
+      opt.value = N.LAYER_PROMPTS[i];
+      dl.appendChild(opt);
+    }
+
+    sel.onchange = function () { applyProvider(sel.value); };
+    $('baseUrl').onchange = function () {
+      state.host = N.normalizeHost($('baseUrl').value) || curProv().host;
+      $('baseUrl').value = state.host;
+    };
+    $('keySave').onclick = function () {
+      var v = String($('keyInput').value || '').trim();
+      if (v && v.indexOf('sk-') !== 0) setStatus('Key 一般以 sk- 开头，请核对', 'warn');
+      state.key = v;
+      try {
+        if (v) localStorage.setItem('mlb_key_' + state.provId, v);
+        else localStorage.removeItem('mlb_key_' + state.provId);
+      } catch (e) { }
+      $('keyState').textContent = v ? '已保存（本机）' : '未保存';
+      setStatus(v ? 'Key 已保存' : 'Key 已清空', v ? 'ok' : '');
+    };
+    $('testBtn').onclick = testConn;
+    $('layerBtn').onclick = layerRun;
+    $('imgBtn').onclick = imgRun;
+    $('imgMode').onchange = updateImgBtn;
+
+    var savedProv = '';
+    try { savedProv = localStorage.getItem('mlb_provider') || ''; } catch (e) { }
+    applyProvider(N.PROVIDERS[savedProv] ? savedProv : 'antling');
+    refreshDoc();
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+})();
