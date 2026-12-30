@@ -42,7 +42,33 @@
     }
   };
 
-  var LAYER_PROMPTS = ['分三层', '分两层', '分四层'];
+  /* 官方分层 prompt（Ming-Image GitHub / HF 文档）：
+     分层由逐层清单驱动，不是自由描述；Layer 1 最前、最后一层是背景，文字原样引用并单独成层，
+     文字衬底（卡片/徽标/横幅）紧贴其后单独成层，主体单独一层，背景吸收桌面/阴影/渐变等衬底。 */
+  var LAYER_COUNTS = [2, 3, 4, 5, 6];
+  var DEFAULT_LAYERS = 4;
+  var DEFAULT_ROUGH = '文字标题与卖点（原样保留原文）/ 文字背后的色块·徽标·卡片 / 主体产品 / 背景';
+
+  var GUIDED_SYSTEM = [
+    'You are a graphic-design layer-decomposition expert. You are given ONE flattened design image and a ROUGH layer plan from the user. Rewrite the rough plan into a precise layer decomposition that matches the image.',
+    '',
+    'Guidelines:',
+    '- Follow the user\'s plan EXACTLY: use the same number of layers and the same per-layer role/meaning, in the same order. Layer 1 is the FRONT-most (topmost); the last layer is the background/environment. Stacking the layers back-to-front must reproduce the image.',
+    '- For each layer, write a concrete one-or-two-sentence description grounded in the image: real colors, positions and shapes.',
+    '- TEXT goes in the front layer(s); quote any real text VERBATIM in double quotes and keep its original language (do not translate).',
+    '- A text-supporting CARD / PANEL / BADGE / BANNER is its OWN layer directly behind the text — do not merge it into the text layer or into the background.',
+    '- The MAIN SUBJECT (hero product/photo/illustration) is its own layer.',
+    '- The BACKGROUND/ENVIRONMENT is the LAST layer and ABSORBS supporting props and surfaces under the subject (tables, boards, plates, floors, shadows, gradients, patterns) — these are NOT separate layers.',
+    '- Write the description DIRECTLY about the content; do NOT mention "image" or narrate your reasoning.',
+    '- Output EXACTLY in this format and NOTHING else (N = the number of layers in the user\'s plan):',
+    '',
+    'Decompose this image into N layers with the following specifications:',
+    '',
+    'Number of layers: N',
+    'Layer 1: <front-most layer>',
+    'Layer 2: <...>',
+    'Layer N: <background/environment layer>'
+  ].join('\n');
 
   function provider(id) {
     return (id && PROVIDERS[id]) ? PROVIDERS[id] : PROVIDERS.antling;
@@ -76,6 +102,102 @@
       plan.push({ apiIndex: i, name: names[i], file: 'layer_' + i + '.png' });
     }
     return plan;
+  }
+
+  /* ---------- 分层提示词：官方结构化格式 + 粗略意图兜底 + 看图重写 ---------- */
+  function isStructured(p) {
+    var s = String(p || '');
+    return /Number of layers\s*[:：]/i.test(s) || /^\s*Layer\s*1\s*[:：]/im.test(s);
+  }
+
+  /* 解析层数：优先 Number of layers / Decompose ... into N layers，其次中文「N 层」 */
+  function parseLayerCount(prompt, fallback) {
+    var s = String(prompt || ''), m;
+    var cn = { '两': 2, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8 };
+    m = s.match(/Number\s+of\s+layers\s*[:：]\s*(\d+)/i) || s.match(/Decompose\s+this\s+image\s+into\s+(\d+)\s+layers/i);
+    if (m) return parseInt(m[1], 10);
+    m = s.match(/(\d+)\s*层/) || s.match(/分\s*([两二三四五六七八])\s*层/);
+    if (m) return cn[m[1]] || parseInt(m[1], 10) || 0;
+    return fallback === undefined ? 0 : fallback;
+  }
+
+  /* 把用户随手写的「文字、主体、背景」按 n 层展开成官方骨架：
+     顺序保持 前→后，最后一个固定当背景；条目多于 n 时保留前 n-1 项并把原最后一项当背景；
+     条目不足 n 时在背景前补占位层。已经是官方结构的文本原样返回。 */
+  function wrapRoughPrompt(rough, n) {
+    var s = String(rough || '').trim();
+    if (isStructured(s)) return s;
+    n = parseInt(n, 10);
+    if (!(n >= 2)) n = DEFAULT_LAYERS;
+    var parts = s.split(/[\n、,，;；|]+|\s*\/\s*/), items = [], i, it, lines;
+    for (i = 0; i < parts.length; i++) {
+      it = parts[i].replace(/^\s*\d+\s*[\.、\):：]?\s*/, '').trim();
+      if (it) items.push(it);
+    }
+    if (!items.length) items = ['The front-most layer', 'The background/environment'];
+    var body;
+    if (items.length === n) body = items.slice();
+    else if (items.length > n) body = items.slice(0, n - 1).concat([items[items.length - 1]]);
+    else {
+      body = items.slice(0, items.length - 1);
+      while (body.length < n - 1) body.push('The remaining decorative elements');
+      body.push(items[items.length - 1]);
+    }
+    lines = ['Decompose this image into ' + n + ' layers with the following specifications:', '', 'Number of layers: ' + n];
+    for (i = 0; i < n; i++) lines.push('Layer ' + (i + 1) + ': ' + body[i]);
+    return lines.join('\n');
+  }
+
+  /* 官方 GUIDED_PROMPT 流程：图片 + 粗略层计划 → 逐层具象规格（/v1/chat/completions，Ling-3.3-flash） */
+  function guidedRewriteBody(model, rough, n, imageDataUrl) {
+    var userText = 'User\'s rough layer plan:\n' + String(rough || '').trim() + '\n\nNumber of layers: ' + n;
+    var content = [{ type: 'text', text: userText }];
+    if (imageDataUrl) content.push({ type: 'image_url', image_url: { url: imageDataUrl } });
+    return {
+      model: model,
+      messages: [
+        { role: 'system', content: GUIDED_SYSTEM },
+        { role: 'user', content: content }
+      ],
+      temperature: 0.2,
+      max_tokens: 1500,
+      // 实测 Ling-3.3/3.2-flash 思考模式会吃光 token 导致 content 为空；关掉思考 1.6s 直接出清单
+      enable_thinking: false,
+      stream: false
+    };
+  }
+
+  /* 取 chat/completions 的文本回复（content 可能是字符串或 [{type:'text',text}]） */
+  function chatText(res) {
+    var m = res && res.choices && res.choices[0] && res.choices[0].message;
+    if (!m) throw new Error('chat 响应里没有 choices[0].message');
+    var c = m.content;
+    if (Array.isArray(c)) {
+      var out = [], i;
+      for (i = 0; i < c.length; i++) {
+        if (typeof c[i] === 'string') out.push(c[i]);
+        else if (c[i] && c[i].type === 'text' && c[i].text) out.push(c[i].text);
+      }
+      return out.join('\n');
+    }
+    return String(c || '');
+  }
+
+  /* 清洗重写结果：去 ``` 代码围栏 / 前后说明；缺官方头时按 N 补头 */
+  function normalizeSpec(text, n) {
+    var s = String(text || '').replace(/```[a-zA-Z]*\n?/g, '').replace(/```/g, '').trim();
+    var iHead = s.search(/Decompose\s+this\s+image\s+into/i);
+    var iNum = s.search(/Number\s+of\s+layers\s*[:：]/i);
+    if (iHead >= 0) s = s.slice(iHead);
+    else if (iNum >= 0) {
+      s = s.slice(iNum);
+      n = parseInt(n, 10) || parseLayerCount(s, DEFAULT_LAYERS);
+      s = 'Decompose this image into ' + n + ' layers with the following specifications:\n\n' + s;
+    } else {
+      s = s.trim();
+    }
+    // 去掉末尾多余的空行/说明性尾巴（保留 Layer 行）
+    return s.replace(/\s+$/, '');
   }
 
   /* ---------- multipart/form-data 手工拼装（edits 接口强制 multipart，字段名 image[]） ---------- */
@@ -190,12 +312,21 @@
   return {
     VERSION: VERSION,
     PROVIDERS: PROVIDERS,
-    LAYER_PROMPTS: LAYER_PROMPTS,
+    LAYER_COUNTS: LAYER_COUNTS,
+    DEFAULT_LAYERS: DEFAULT_LAYERS,
+    DEFAULT_ROUGH: DEFAULT_ROUGH,
+    GUIDED_SYSTEM: GUIDED_SYSTEM,
     provider: provider,
     normalizeHost: normalizeHost,
     layerNames: layerNames,
     layerPlan: layerPlan,
     layerRequestSize: layerRequestSize,
+    isStructured: isStructured,
+    parseLayerCount: parseLayerCount,
+    wrapRoughPrompt: wrapRoughPrompt,
+    guidedRewriteBody: guidedRewriteBody,
+    chatText: chatText,
+    normalizeSpec: normalizeSpec,
     buildMultipart: buildMultipart,
     editsFields: editsFields,
     generationsBody: generationsBody,

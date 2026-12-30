@@ -304,7 +304,8 @@
     $('keyInput').value = state.key;
     $('keyState').textContent = state.key ? '已保存（本机）' : '未保存';
 
-    $('layerPrompt').placeholder = pv.layerModel;
+    $('layerPrompt').placeholder = '例如：' + N.DEFAULT_ROUGH;
+    if ($('peModel')) $('peModel').textContent = pv.chatModel || 'Ling-3.3-flash';
     updateImgBtn();
     $('layerBtn').disabled = state.busy || !pv.canLayer;
   }
@@ -335,7 +336,9 @@
     var pv = curProv();
     if (!pv.canLayer) { setStatus('当前平台没有分层模型', 'warn'); return; }
     if (!state.key) { setStatus('先填 API Key', 'bad'); return; }
-    var prompt = String($('layerPrompt').value || '').trim() || '分三层';
+    var rough = String($('layerPrompt').value || '').trim() || N.DEFAULT_ROUGH;
+    var nLayers = parseInt($('layerCount').value, 10) || N.DEFAULT_LAYERS;
+    var usePE = !!$('layerPE').checked;
     var wantSize = String($('layerSize').value || '').trim() || 'auto';
     var ts = stamp();
     ensureTmp();
@@ -356,14 +359,38 @@
         if (!wantSize || wantSize === 'auto') reqSize = N.layerRequestSize(docW, docH);
         logLine('export ' + docW + '×' + docH + ' → ' + j.path);
         logLine('req size ' + reqSize + (reqSize !== wantSize ? ' (doc ' + docW + '×' + docH + ')' : ''));
-        setStatus('② AI 正在拆分图层（约 20–60 秒，别动 PS）…');
-        tick = setInterval(function () {
-          setStatus('② AI 正在拆分图层… ' + Math.round((Date.now() - t0) / 1000) + 's');
-        }, 1000);
         var data = fs.readFileSync(srcPath);
-        var fields = N.editsFields(pv.layerModel, prompt, reqSize);
-        var up = [{ field: 'image[]', filename: 'source.png', contentType: 'image/png', data: data }];
-        return apiPostMultipart('/v1/images/edits', fields, up, TIMEOUT_MS);
+
+        // ② 看图重写分层清单（官方 GUIDED_PROMPT）：失败不致命，回退成官方骨架模板
+        var specP;
+        if (usePE && pv.chatModel) {
+          setStatus('② ' + pv.chatModel + ' 看图重写分层清单（约 3–10 秒）…');
+          var dataUrl = 'data:image/png;base64,' + data.toString('base64');
+          specP = apiPostJson('/v1/chat/completions', N.guidedRewriteBody(pv.chatModel, rough, nLayers, dataUrl), 120000)
+            .then(function (res) {
+              var spec = N.normalizeSpec(N.chatText(res), nLayers);
+              var got = N.parseLayerCount(spec, 0);
+              if (got !== nLayers) throw new Error('重写层数 ' + got + ' ≠ ' + nLayers);
+              logLine('spec ok · ' + ((Date.now() - t0) / 1000).toFixed(1) + 's · ' + spec.replace(/\s*\n\s*/g, ' | ').slice(0, 200));
+              return spec;
+            })
+            .catch(function (e) {
+              logLine('PE 跳过：' + (e && e.message ? e.message : e) + '，改用模板兜底');
+              return N.wrapRoughPrompt(rough, nLayers);
+            });
+        } else {
+          specP = Promise.resolve(N.wrapRoughPrompt(rough, nLayers));
+        }
+
+        return specP.then(function (spec) {
+          setStatus('③ AI 正在拆分图层（约 15–60 秒，别动 PS）…');
+          tick = setInterval(function () {
+            setStatus('③ AI 正在拆分图层… ' + Math.round((Date.now() - t0) / 1000) + 's');
+          }, 1000);
+          var fields = N.editsFields(pv.layerModel, spec, reqSize);
+          var up = [{ field: 'image[]', filename: 'source.png', contentType: 'image/png', data: data }];
+          return apiPostMultipart('/v1/images/edits', fields, up, TIMEOUT_MS);
+        });
       })
       .then(function (res) {
         if (tick) { clearInterval(tick); tick = null; }
@@ -380,7 +407,7 @@
         for (i = 0; i < plan.length; i++) {
           payload.layers.push({ path: pathMod.join(TMP, plan[i].file), name: plan[i].name });
         }
-        setStatus('③ 置入 Photoshop 图层组…');
+        setStatus('④ 置入 Photoshop 图层组…');
         return hostEval('placeGroup(' + JSON.stringify(JSON.stringify(payload)) + ')', 60000);
       })
       .then(function (raw) {
@@ -485,12 +512,15 @@
       o.textContent = N.PROVIDERS[ids[i]].label;
       sel.appendChild(o);
     }
-    var dl = $('layerPrompts'), opt;
-    for (i = 0; i < N.LAYER_PROMPTS.length; i++) {
+    var dl = $('layerCount'), opt;
+    for (i = 0; i < N.LAYER_COUNTS.length; i++) {
       opt = document.createElement('option');
-      opt.value = N.LAYER_PROMPTS[i];
+      opt.value = String(N.LAYER_COUNTS[i]);
+      opt.textContent = N.LAYER_COUNTS[i] + ' 层';
       dl.appendChild(opt);
     }
+    dl.value = String(N.DEFAULT_LAYERS);
+    if (!$('layerPrompt').value) $('layerPrompt').value = N.DEFAULT_ROUGH;
 
     sel.onchange = function () { applyProvider(sel.value); };
     $('baseUrl').onchange = function () {

@@ -128,5 +128,71 @@ t('layerRequestSize：按文档面积选 512²/1024²/2048² 档并保持宽高�
   assert.strictEqual(N.layerRequestSize(undefined, undefined), 'auto');
 });
 
+t('wrapRoughPrompt：粗略意图展开为官方骨架（层数对齐、背景固定最后）', () => {
+  const p = N.wrapRoughPrompt(N.DEFAULT_ROUGH, 4);
+  assert.ok(/^Decompose this image into 4 layers with the following specifications:/.test(p));
+  assert.ok(p.includes('Number of layers: 4'));
+  assert.ok(p.includes('Layer 1: 文字标题与卖点（原样保留原文）'));
+  assert.ok(p.includes('Layer 4: 背景'));
+  // 条目多于层数：保留前 n-1 项，原最后一项当背景
+  const p3 = N.wrapRoughPrompt('文字 / 徽标 / 主体 / 背景', 3);
+  assert.ok(p3.includes('Layer 2: 徽标') && p3.includes('Layer 3: 背景'));
+  assert.ok(!/主体/.test(p3));
+  // 条目少于层数：背景前补占位层
+  const p5 = N.wrapRoughPrompt('文字、背景', 5);
+  assert.ok(p5.includes('Layer 1: 文字') && p5.includes('Layer 5: 背景'));
+  assert.strictEqual((p5.match(/^Layer \d+:/gm) || []).length, 5);
+  // 已是官方结构：原样返回
+  const official = 'Decompose this image into 2 layers with the following specifications:\n\nNumber of layers: 2\nLayer 1: A\nLayer 2: B';
+  assert.strictEqual(N.wrapRoughPrompt(official, 4), official);
+});
+
+t('parseLayerCount：英文/中文/数字多种写法', () => {
+  assert.strictEqual(N.parseLayerCount('Number of layers: 4\nLayer 1: x', 0), 4);
+  assert.strictEqual(N.parseLayerCount('Decompose this image into 6 layers', 0), 6);
+  assert.strictEqual(N.parseLayerCount('分三层', 0), 3);
+  assert.strictEqual(N.parseLayerCount('分两层', 0), 2);
+  assert.strictEqual(N.parseLayerCount('分5层：文字、背景', 0), 5);
+  assert.strictEqual(N.parseLayerCount('随便写写', 3), 3);
+  assert.strictEqual(N.parseLayerCount('', 0), 0);
+});
+
+t('normalizeSpec：去代码围栏、缺头补头、从正文截取', () => {
+  const fenced = '```text\nDecompose this image into 3 layers with the following specifications:\n\nNumber of layers: 3\nLayer 1: A\nLayer 2: B\nLayer 3: C\n```';
+  const n1 = N.normalizeSpec(fenced, 3);
+  assert.ok(n1.startsWith('Decompose this image into 3 layers'));
+  assert.ok(!/```/.test(n1));
+  // 模型有时漏掉第一行，只剩 Number of layers —— 补头
+  const noHead = '好的，以下是清单：\nNumber of layers: 2\nLayer 1: text "A"\nLayer 2: background';
+  const n2 = N.normalizeSpec(noHead, 2);
+  assert.ok(n2.startsWith('Decompose this image into 2 layers'));
+  assert.ok(n2.includes('Number of layers: 2'));
+  assert.ok(n2.indexOf('好的') === -1);
+  assert.strictEqual(N.parseLayerCount(n2, 0), 2);
+});
+
+t('chatText：字符串与分段数组两种 content', () => {
+  assert.strictEqual(N.chatText({ choices: [{ message: { content: 'abc' } }] }), 'abc');
+  assert.strictEqual(N.chatText({ choices: [{ message: { content: [{ type: 'text', text: 'a' }, { type: 'image_url' }, 'b'] } }] }), 'a\nb');
+  assert.throws(() => N.chatText({}), /choices/);
+});
+
+t('guidedRewriteBody：system 为官方 GUIDED_PROMPT，user 带图与层数', () => {
+  const b = N.guidedRewriteBody('Ling-3.3-flash', '文字、主体、背景', 3, 'data:image/png;base64,AAA');
+  assert.strictEqual(b.model, 'Ling-3.3-flash');
+  assert.strictEqual(b.stream, false);
+  assert.strictEqual(b.enable_thinking, false, '必须关思考，否则 content 为空');
+  assert.strictEqual(b.messages[0].role, 'system');
+  assert.ok(b.messages[0].content.includes('Layer 1 is the FRONT-most'));
+  const parts = b.messages[1].content;
+  assert.strictEqual(parts[0].type, 'text');
+  assert.ok(parts[0].text.includes('Number of layers: 3'));
+  assert.ok(parts[0].text.includes('文字、主体、背景'));
+  assert.strictEqual(parts[1].type, 'image_url');
+  assert.ok(parts[1].image_url.url.startsWith('data:image/png;base64,'));
+  // 不传图时只有文本段
+  assert.strictEqual(N.guidedRewriteBody('m', 'x', 2, '').messages[1].content.length, 1);
+});
+
 console.log('\nnet-kit: ' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);

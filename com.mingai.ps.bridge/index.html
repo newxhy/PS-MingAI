@@ -36,16 +36,22 @@
   <section class="card">
     <div class="secTitle">AI 智能分层 <span class="tag">Design-Layer</span></div>
     <div class="row">
-      <label for="layerPrompt">分层指令</label>
-      <input id="layerPrompt" list="layerPrompts" value="分三层" spellcheck="false">
-      <datalist id="layerPrompts"></datalist>
+      <label for="layerCount">分几层</label>
+      <select id="layerCount"></select>
+    </div>
+    <div class="row" style="align-items:flex-start">
+      <label for="layerPrompt">分层意图</label>
+      <textarea id="layerPrompt" rows="2" spellcheck="false">文字标题与卖点（原样保留原文）/ 文字背后的色块·徽标·卡片 / 主体产品 / 背景</textarea>
+    </div>
+    <div class="row">
+      <label class="chk"><input type="checkbox" id="layerPE" checked> 先用 <span id="peModel">Ling-3.3-flash</span> 看图把意图重写成官方逐层清单（失败自动用模板兜底）</label>
     </div>
     <div class="row">
       <label for="layerSize">输出尺寸</label>
       <input id="layerSize" class="mono" value="auto" placeholder="auto（按文档自动选档）或 1024x1024" spellcheck="false">
     </div>
     <button id="layerBtn" class="primary wide">导出当前文档 → AI 分层 → 建图层组</button>
-    <div class="hint">当前文档整幅导出送 <b>Design-Layer</b>；返回的第 1 张是最前层、最后一张是背景，按自下而上放进新组「Ming分层_时间」；任一层失败整组回滚。模型输出面积会吸附到 512²/1024²/2048² 三档，面板按文档尺寸自动选档，置入前再缩回文档像素尺寸，保证与画布对齐。约 20–60 秒，期间别动 PS。</div>
+    <div class="hint">当前文档整幅导出，按官方 <b>Design-Layer</b> 结构化清单（Layer 1 最前 → 最后一层背景，文字原样引用、文字衬底单独成层）拆分；返回第 1 张是最前层，按自下而上放进新组「Ming分层_时间」，任一层失败整组回滚。输出面积会吸附到 512²/1024²/2048² 三档，面板按文档尺寸自动选档，置入前缩回文档像素。约 20–60 秒，期间别动 PS。</div>
   </section>
 
   <section class="card">

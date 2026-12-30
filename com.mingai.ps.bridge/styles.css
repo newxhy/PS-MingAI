@@ -34,6 +34,9 @@ body {
 .row { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
 .row.between { justify-content: space-between; }
 .row label { flex: 0 0 56px; font-size: 11px; color: #a8a8b0; }
+.row label.chk { flex: 1 1 auto; display: flex; align-items: center; gap: 5px; line-height: 1.4; }
+.row label.chk input { flex: 0 0 auto; width: auto; margin: 0; padding: 0; }
+.row textarea { margin-bottom: 0; }
 
 input, select, textarea {
   flex: 1 1 auto;

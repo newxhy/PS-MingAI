@@ -23,10 +23,20 @@ Photoshop CEP 面板：把当前文档送 **Ming-Image Design-Layer** 拆成多�
 
 ## 功能
 
-1. **AI 智能分层**：导出当前文档整幅合成图 → 送 Design-Layer（默认指令 `分三层`，内置 `分两层 / 分三层 / 分四层` 提示）→ 每层落盘为 `layer_<下标>.png` → PS 新建组 `Ming分层_时间`，按自下而上放：`Ming L{n} · 背景` … `Ming L1 · 最前`；尺寸与文档不一致的层先缩放到文档像素再入组。任一层置入失败**整组回滚**；临时文件收尾统一删除。
+1. **AI 智能分层**：导出当前文档整幅合成图 →（可选）先用 `Ling-3.3-flash` 看图把「分层意图」重写成官方逐层清单 → 送 Design-Layer → 每层落盘为 `layer_<下标>.png` → PS 新建组 `Ming分层_时间`，按自下而上放：`Ming L{n} · 背景` … `Ming L1 · 最前`；尺寸与文档不一致的层先缩放到文档像素再入组。任一层置入失败**整组回滚**；临时文件收尾统一删除。
+   - 面板控件：**分几层**（2–6，默认 4）+ **分层意图**（默认「文字标题与卖点（原样保留原文）/ 文字背后的色块·徽标·卡片 / 主体产品 / 背景」）+ **看图重写**勾选（默认开）。
+   - 关掉重写时，面板会把粗略意图按官方骨架展开（`Decompose this image into N layers with the following specifications:` / `Number of layers: N` / `Layer 1..N`，最后一项固定当背景）；重写失败或层数对不上也会自动回退到这套模板。
 2. **改图**（需百灵）：当前文档作参考图 → `Ming-Image-0.2-Design` 改图 → 回填为新图层。
 3. **文生图**：`Ming-Image-0.2-Design` / `ming-image-0.1-design` 文生图 → 回填为新图层。
 4. **测试连接**：`GET /v1/models`，并核对当前平台的「分层模型 / 生图模型」是否在返回清单里。
+
+### 官方分层 prompt 与「看图重写」（2026-12-30 核对 HF / GitHub）
+
+- 官方（`inclusionAI/Ming-Image`、`Ming-Image-0.2-Design-Layer` 模型卡）明确：分层由**逐层清单**驱动，不是自由描述；层数从 `Decompose this image into N layers` 或 `Number of layers: N` 解析。规则：Layer 1 是**最前**、最后一层是背景；文字在最前层、原文引号引用不翻译；文字的承托卡片/徽标/横幅单独一层紧贴文字层之后；主体单独一层；背景吸收桌面/阴影/渐变等衬底。
+- 面板的「看图重写」照官方 `GUIDED_PROMPT` 流程：把文档图（data URL）+ 粗略意图 + 层数发给 `/v1/chat/completions`（`Ling-3.3-flash`，`enable_thinking:false`，`max_tokens:1500`），清洗返回（去代码围栏、缺 `Decompose...` 头时补头）后作为 `edits` 的 `prompt`。
+  - 实测：思考模式（默认）会把 token 全花在 `reasoning` 上导致 content 为空（2000/4000 都可能空），**必须传 `enable_thinking:false`**；关闭后约 1.7s、187 tokens 返回完整清单。`Ling-3.2-flash` 同理可用。
+  - `0.2-Design-Layer`（角色绑定拆件、bbox 0–999 xyxy 抠层）**只有开源权重，蚂蚁百灵 / DTMaaS API 都没有**：`/v1/models` 无此 ID，实测调用返回 `404 model_not_found`。官方 CLI 会多返回一张首层合成图，API 的 0.1-Layer **不返回**这张（请求 N 层就回 N 张）。
+  - `0.2-Design` 官方推荐 2048×2048（2K 档 2560×1440 / 2432×1824 / 1664×2496）、12 步、CFG 1.0；内部按 1024/2048 级比例桶选档，任意尺寸可能被 resize——与面板实测一致。
 
 ## 安装
 
@@ -50,7 +60,7 @@ com.mingai.ps.bridge/
   api.ps1             备用系统通道：Photoshop 直连被拦（connect EACCES）时由系统子进程发请求，Key 走环境变量 MINGAI_KEY
 tools/
   probe-api.js        命令行探测 Key 与模型在架情况（不需要 PS）
-  qa/net-kit.test.js  单测（12 项）
+  qa/net-kit.test.js  单测（17 项）
   package.py          打包：生成 dist/PS-MingAI-v*.zip（扩展目录 + 安装.bat + README + LICENSE）
 安装.bat
 ```
@@ -91,6 +101,6 @@ node tools/probe-api.js antling sk-xxx      # 或 dtmaas
 - **已知限制**：
   - 输出尺寸由模型按档位决定、不保证等于请求（分层：941×1672 → 768×1364 档换算；改图：512×512 → 1024×1024、941×1672 → 720×1280；文生图 1024x1024 实测返回 1824×2432），改图/文生图按模型输出像素直接回填，不缩放；
   - 只导整幅可见合成，未做按选区/单图层导出；改图只传 1 张参考图；
-  - 未接视觉分析（Ling-3.3-flash）做提示词辅助；分层层数只用 `prompt` 引导；
-  - DTMaaS 平台只配了预设，未用真实 key 验证。
-- **下一步**：拿 Key 跑 `probe-api.js` → 实测 512 分层看返回张数/顺序/耗时 → PS 里点一遍三条链路 → 再定是否加：输出尺寸对齐文档、选区/单层导出、多参考图、视觉模型 `Ling-3.3-flash` 写分层指令。
+  - 0.2-Design-Layer（角色拆件、bbox 抠层）仅在开源权重里，API 调不到（404），面板只支持 0.1-Layer；`0.2-Design` 也只在百灵，DTMaaS 仅 0.1-Design；
+  - DTMaaS 的 `ling-3.3-flash` 视觉重写未用真实 key 验证（失败会自动回退模板）。
+- **下一步**：PS 里点一遍新版分层（带重写）→ 无问题升 v0.3.0 发 Release → 再看是否加：输出尺寸对齐文档（改图/生图）、选区/单层导出、多参考图、0.2 风格结构化 JSON prompt。
