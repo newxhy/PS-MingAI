@@ -283,5 +283,35 @@ t('localFeather：自动按选区短边 12%（8–48px，不超过短边 1/3）�
   assert.strictEqual(N.LOCAL_FEATHER, 'auto');
 });
 
+t('changeMask / blendChanged：只把差异明显的像素换成模型输出，背景保持原图', () => {
+  const w = 20, h = 20;
+  const mk = (r, g, b) => { const a = new Uint8ClampedArray(w * h * 4); for (let i = 0; i < w * h; i++) { a[i * 4] = r; a[i * 4 + 1] = g; a[i * 4 + 2] = b; a[i * 4 + 3] = 255; } return a; };
+  const orig = mk(100, 50, 40), out = mk(100, 50, 40);
+  // 完全一致：0 改动
+  assert.strictEqual(N.changeMask(orig, out, w, h, { dilate: 0, blur: 0 }).changed, 0);
+  // 轻微重绘噪声（差 8 < 阈值 24）不算改动
+  const noisy = mk(108, 55, 46);
+  assert.strictEqual(N.changeMask(orig, noisy, w, h, { dilate: 0, blur: 0 }).changed, 0);
+  // 中间 3×3 块改成亮蓝：9 个像素算改动
+  const edited = mk(100, 50, 40);
+  for (let y = 10; y < 13; y++) for (let x = 10; x < 13; x++) { const o = (y * w + x) * 4; edited[o] = 10; edited[o + 1] = 120; edited[o + 2] = 240; }
+  const m = N.changeMask(orig, edited, w, h);
+  assert.strictEqual(m.changed, 9);
+  assert.ok(m.mask[10 * w + 10] >= 200);              // 块中心接近满值（边缘被模糊拉低一点）
+  assert.strictEqual(m.mask[0], 0);                    // 远处 0
+  assert.ok(m.mask[11 * w + 14] > 0);                  // 默认膨胀 3 扩到相邻像素
+  assert.ok(m.mask[10 * w + 10] > m.mask[11 * w + 1]); // 软边：越远越小
+  // 合成：改动处用模型输出、远处保留原图
+  const b = N.blendChanged(orig, edited, w, h, { dilate: 0, blur: 0 });
+  const c = (11 * w + 11) * 4;
+  assert.strictEqual(b.data[c], 10); assert.strictEqual(b.data[c + 1], 120); assert.strictEqual(b.data[c + 2], 240);
+  const f = (1 * w + 1) * 4;
+  assert.strictEqual(b.data[f], 100); assert.strictEqual(b.data[f + 1], 50); assert.strictEqual(b.data[f + 2], 40);
+  assert.strictEqual(b.changed, 9);
+  assert.ok(b.coverage > 0 && b.coverage < 1);
+  // 阈值可调：把阈值提到 200 之后蓝色块也不算改动
+  assert.strictEqual(N.changeMask(orig, edited, w, h, { threshold: 250, dilate: 0, blur: 0 }).changed, 0);
+});
+
 console.log('\nnet-kit: ' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);

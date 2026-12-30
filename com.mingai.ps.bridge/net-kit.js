@@ -9,7 +9,7 @@
 })(typeof window !== 'undefined' ? window : (typeof global !== 'undefined' ? global : this), function () {
   'use strict';
 
-  var VERSION = '0.4.1';
+  var VERSION = '0.4.2';
 
   /* 两套蚂蚁平台：同为 OpenAI Images 兼容协议，但网关、模型 ID 大小写、在架模型不同。
      - 百灵：api.ant-ling.com，Ming-Image-0.1-Design-Layer（分层）+ Ming-Image-0.2-Design（生图/改图）
@@ -342,6 +342,106 @@
     return { x1: x1, y1: y1, x2: x2, y2: y2 };
   }
 
+  /* ---------- 局部改图回贴：只保留模型真正改动到的像素（v0.4.2） ----------
+     0.2-Design 是生成式重绘：送进去的整块裁切（选区里的背景、阴影、倒影、文字）
+     都会被重画一遍。实测海报图（468×777 → 780×1280）输出与原裁切整体差
+     mean 12 / p90 23，元素位置与纹理对不上，回贴就在蒙版里出现「背景错位」。
+     对策：逐像素比原裁切与模型输出，只有单通道差 ≥ CHANGE_T 的像素才用模型结果
+     （新增物、真实改动），其余保留原图像素；差异区先膨胀再盒式模糊当软过渡。 */
+  var CHANGE_T = 24;
+  var CHANGE_DILATE = 3;
+  var CHANGE_BLUR = 4;
+
+  function _maxDiffRGB(a, b, o) {
+    var d1 = a[o] - b[o]; if (d1 < 0) d1 = -d1;
+    var d2 = a[o + 1] - b[o + 1]; if (d2 < 0) d2 = -d2;
+    var d3 = a[o + 2] - b[o + 2]; if (d3 < 0) d3 = -d3;
+    return d1 > d2 ? (d1 > d3 ? d1 : d3) : (d2 > d3 ? d2 : d3);
+  }
+
+  function _dilate(src, w, h, r) {
+    var tmp = new Uint8Array(w * h), dst = new Uint8Array(w * h), x, y, k, v, x1, x2, y1, y2;
+    for (y = 0; y < h; y++) {
+      for (x = 0; x < w; x++) {
+        v = 0;
+        x1 = x - r; if (x1 < 0) x1 = 0;
+        x2 = x + r; if (x2 >= w) x2 = w - 1;
+        for (k = x1; k <= x2; k++) { v = src[y * w + k]; if (v > tmp[y * w + x]) tmp[y * w + x] = v; }
+      }
+    }
+    for (y = 0; y < h; y++) {
+      y1 = y - r; if (y1 < 0) y1 = 0;
+      y2 = y + r; if (y2 >= h) y2 = h - 1;
+      for (x = 0; x < w; x++) {
+        v = 0;
+        for (k = y1; k <= y2; k++) { v = tmp[k * w + x]; if (v > dst[y * w + x]) dst[y * w + x] = v; }
+      }
+    }
+    return dst;
+  }
+
+  function _boxBlur(src, w, h, r) {
+    if (r < 1) return src;
+    var tmp = new Uint8Array(w * h), dst = new Uint8Array(w * h), x, y, k, x1, x2, y1, y2, sum;
+    for (y = 0; y < h; y++) {
+      for (x = 0; x < w; x++) {
+        x1 = x - r; if (x1 < 0) x1 = 0;
+        x2 = x + r; if (x2 >= w) x2 = w - 1;
+        sum = 0;
+        for (k = x1; k <= x2; k++) sum += src[y * w + k];
+        tmp[y * w + x] = Math.round(sum / (x2 - x1 + 1));
+      }
+    }
+    for (y = 0; y < h; y++) {
+      y1 = y - r; if (y1 < 0) y1 = 0;
+      y2 = y + r; if (y2 >= h) y2 = h - 1;
+      for (x = 0; x < w; x++) {
+        sum = 0;
+        for (k = y1; k <= y2; k++) sum += tmp[k * w + x];
+        dst[y * w + x] = Math.round(sum / (y2 - y1 + 1));
+      }
+    }
+    return dst;
+  }
+
+  /* 差异掩码：返回 {changed, mask:Uint8Array(w*h)}，mask 已膨胀+模糊（0-255 软边） */
+  function changeMask(origRGBA, outRGBA, w, h, opts) {
+    opts = opts || {};
+    var th = opts.threshold === undefined || opts.threshold === null ? CHANGE_T : Number(opts.threshold);
+    var dil = opts.dilate === undefined || opts.dilate === null ? CHANGE_DILATE : Math.max(0, Math.round(Number(opts.dilate) || 0));
+    var blur = opts.blur === undefined || opts.blur === null ? CHANGE_BLUR : Math.max(0, Math.round(Number(opts.blur) || 0));
+    var n = w * h, raw = new Uint8Array(n), changed = 0, i;
+    for (i = 0; i < n; i++) {
+      if (_maxDiffRGB(origRGBA, outRGBA, i * 4) >= th) { raw[i] = 255; changed++; }
+    }
+    var m = raw;
+    if (dil > 0) m = _dilate(m, w, h, dil);
+    if (blur > 0) m = _boxBlur(m, w, h, blur);
+    return { mask: m, changed: changed };
+  }
+
+  /* 合成：差异区用模型输出、其余保留原图像素；返回 RGBA 与统计 */
+  function blendChanged(origRGBA, outRGBA, w, h, opts) {
+    var cm = changeMask(origRGBA, outRGBA, w, h, opts);
+    var n = w * h, data = new Uint8ClampedArray(n * 4), i, o, k, cov = 0;
+    for (i = 0; i < n; i++) {
+      o = i * 4;
+      k = cm.mask[i] / 255;
+      if (k > 0) cov++;
+      if (k <= 0) {
+        data[o] = origRGBA[o]; data[o + 1] = origRGBA[o + 1]; data[o + 2] = origRGBA[o + 2];
+      } else if (k >= 1) {
+        data[o] = outRGBA[o]; data[o + 1] = outRGBA[o + 1]; data[o + 2] = outRGBA[o + 2];
+      } else {
+        data[o] = Math.round(origRGBA[o] * (1 - k) + outRGBA[o] * k);
+        data[o + 1] = Math.round(origRGBA[o + 1] * (1 - k) + outRGBA[o + 1] * k);
+        data[o + 2] = Math.round(origRGBA[o + 2] * (1 - k) + outRGBA[o + 2] * k);
+      }
+      data[o + 3] = origRGBA[o + 3] === undefined ? 255 : origRGBA[o + 3];
+    }
+    return { data: data, changed: cm.changed, coverage: cov / n };
+  }
+
   /* ---------- multipart/form-data 手工拼装（edits 接口强制 multipart，字段名 image[]） ---------- */
   function buildMultipart(boundary, fields, files) {
     var parts = [], i, f, fl;
@@ -465,6 +565,11 @@
     FEATHER_MIN: FEATHER_MIN,
     FEATHER_MAX: FEATHER_MAX,
     localFeather: localFeather,
+    CHANGE_T: CHANGE_T,
+    CHANGE_DILATE: CHANGE_DILATE,
+    CHANGE_BLUR: CHANGE_BLUR,
+    changeMask: changeMask,
+    blendChanged: blendChanged,
     aspectLabel: aspectLabel,
     editRewriteBody: editRewriteBody,
     normalizeEditRewrite: normalizeEditRewrite,

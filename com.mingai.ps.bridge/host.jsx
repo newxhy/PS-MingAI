@@ -4,7 +4,7 @@
    所有函数返回字符串（JSON 或状态码），供面板 evalScript 调用
    ============================================================ */
 
-var HOST_VER = '0.4.1';
+var HOST_VER = '0.4.2';
 
 function _jstr(s) {
     return '"' + String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"')
@@ -278,6 +278,39 @@ function placeSingle(payloadJson) {
                 h: Math.round(b[3].as('px') - b[1].as('px'))
             });
         } catch (eL) {
+            return _json({ ok: 0, msg: '置入失败: ' + eL.message });
+        }
+    });
+}
+
+// ---------- 整幅改图回填（v0.4.2）----------
+// 改图接口输出长边只有 1280 左右（如 780×1280），文档常比它大：直接置入会变成居中一小块。
+// 这里先缩放到当前文档像素尺寸（细微比例差直接拉到画布），再把左上角对齐 (0,0)。
+function placeFull(payloadJson) {
+    return _wrap(function () {
+        if (app.documents.length === 0) return _json({ ok: 0, msg: '没有打开的文档' });
+        var doc = app.activeDocument;
+        var p = null, f = null, l = null, res, b, sz, dx, dy;
+        try { p = eval('(' + payloadJson + ')'); } catch (e0) { p = null; }
+        if (!p || !p.path) return _json({ ok: 0, msg: '缺少图片路径' });
+        f = new File(p.path);
+        if (!f.exists) return _json({ ok: 0, msg: '文件不存在: ' + p.path });
+        sz = _docSize(doc);
+        try {
+            res = _importLayer(doc, f, String(p.name || 'Ming改图'), sz.w, sz.h);
+            l = res.layer;
+            b = l.bounds;
+            dx = 0 - b[0].as('px');
+            dy = 0 - b[1].as('px');
+            if (dx || dy) l.translate(UnitValue(dx, 'px'), UnitValue(dy, 'px'));
+            b = l.bounds;
+            return _json({
+                ok: 1, layer: l.name, fit: res.sw + 'x' + res.sh + '→' + sz.w + 'x' + sz.h,
+                w: Math.round(b[2].as('px') - b[0].as('px')),
+                h: Math.round(b[3].as('px') - b[1].as('px'))
+            });
+        } catch (eL) {
+            try { if (l) l.remove(); } catch (eR) { }
             return _json({ ok: 0, msg: '置入失败: ' + eL.message });
         }
     });

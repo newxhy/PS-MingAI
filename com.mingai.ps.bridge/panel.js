@@ -1,5 +1,5 @@
 /* ============================================================
-   PS MingAI v0.4.1
+   PS MingAI v0.4.2
    面板 → Node(https) → 蚂蚁百灵 / 蚂蚁数科 DTMaaS → 本地 PNG → PS(JSX) 建组回填
    ============================================================ */
 (function () {
@@ -297,9 +297,12 @@
         $('imgHint').textContent = '当前平台（' + pv.label + '）没有可用的改图模型，请改用文生图，或切到蚂蚁百灵（Ming-Image-0.2-Design）。';
       } else if (state.selInfo && state.selInfo.hasSel) {
         var fHint = N.localFeather(state.selInfo.sel.w, state.selInfo.sel.h, $('imgFeather') ? $('imgFeather').value : 'auto');
-        $('imgHint').textContent = '检测到选区：只导出选区外扩 ' + Math.round(N.CROP_PAD * 100) + '% 的局部裁切去改，回来后按选区羽化 ' + fHint + 'px 蒙版贴回（选区外像素不动）。模型：' + pv.imageModel;
+        var chgOn = $('imgChange') && $('imgChange').checked;
+        $('imgHint').textContent = '检测到选区：只导出选区外扩 ' + Math.round(N.CROP_PAD * 100) + '% 的局部裁切去改，回来后' +
+          (chgOn ? '只保留模型真正改动的像素（背景/文字沿用原图，避免被重画错位），再' : '') +
+          '按选区羽化 ' + fHint + 'px 蒙版贴回（选区外像素不动）。模型：' + pv.imageModel;
       } else {
-        $('imgHint').textContent = '未检测到选区：导出当前文档整幅去改（模型会整幅重绘、非目标区域也会轻微变化）。想只改一处，先在 Photoshop 里框选区再点。模型：' + pv.imageModel;
+        $('imgHint').textContent = '未检测到选区：导出当前文档整幅去改（模型会整幅重绘、非目标区域也会轻微变化）；返回图会缩放到文档尺寸并对齐画布置入。模型：' + pv.imageModel;
       }
     } else {
       $('imgHint').textContent = '模型：' + pv.imageModel + '（只支持 ≥1K 尺寸，如 1024x1024）';
@@ -447,6 +450,37 @@
       });
   }
 
+  // ---------- 局部改图：只保留改动区合成（v0.4.2） ----------
+  // 0.2-Design 会把整块裁切重画一遍（背景/阴影/文字都变），回贴后在蒙版里「背景错位」。
+  // 这里在原裁切与模型输出之间逐像素比对（N.blendChanged），只有差异明显的像素用模型结果，
+  // 其余保留原裁切像素——背景、倒影、文字维持原样，只有新增物/真实改动被替换。
+  function loadImgEl(path) {
+    return new Promise(function (resolve, reject) {
+      var img = new window.Image();
+      img.onload = function () { resolve(img); };
+      img.onerror = function () { reject(new Error('读图失败: ' + path)); };
+      img.src = 'data:image/png;base64,' + fs.readFileSync(path).toString('base64');
+    });
+  }
+
+  function compositeLocalEdit(origPath, rawPath, w, h) {
+    return Promise.all([loadImgEl(origPath), loadImgEl(rawPath)]).then(function (arr) {
+      var cv = document.createElement('canvas');
+      cv.width = w; cv.height = h;
+      var ctx = cv.getContext('2d');
+      ctx.drawImage(arr[0], 0, 0, w, h);
+      var orig = ctx.getImageData(0, 0, w, h);
+      ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(arr[1], 0, 0, w, h);
+      var outI = ctx.getImageData(0, 0, w, h);
+      var r = N.blendChanged(orig.data, outI.data, w, h);
+      orig.data.set(r.data);
+      ctx.putImageData(orig, 0, 0);
+      var url = cv.toDataURL('image/png');
+      return { b64: url.slice(url.indexOf(',') + 1), changed: r.changed, coverage: r.coverage };
+    });
+  }
+
   // ---------- 操作：改图 / 文生图 ----------
   // 改图（v0.4.0）：
   //   A. 有选区 → 只导出选区外扩 CROP_PAD 的局部裁切去改，回来按选区羽化蒙版贴回，选区外像素不动
@@ -539,28 +573,51 @@
     chain.then(function (res) {
       if (tick) { clearInterval(tick); tick = null; }
       var imgs = N.parseImages(res);
-      var outPath = pathMod.join(TMP, 'out_' + ts + '.png');
-      fs.writeFileSync(outPath, imgs[0].buf);
-      tmpFiles.push(outPath);
+      var rawPath = pathMod.join(TMP, 'raw_' + ts + '.png');
+      fs.writeFileSync(rawPath, imgs[0].buf);
+      tmpFiles.push(rawPath);
       logLine('image ok · ' + ((Date.now() - t0) / 1000).toFixed(1) + 's');
-      setStatus('④ 回填 Photoshop…');
-      var payload = { path: outPath, name: 'Ming' + (mode === 'edit' ? (localMode ? '局部改图' : '改图') : '生图') + '_' + ts };
-      var call;
-      if (mode === 'edit' && localMode && crop && sel) {
-        var featherPx = N.localFeather(sel.w, sel.h, $('imgFeather') ? $('imgFeather').value : 'auto');
-        payload.crop = crop; payload.sel = sel; payload.feather = featherPx;
-        logLine('feather ' + featherPx + 'px (sel ' + sel.w + '×' + sel.h + ')');
-        call = 'placeLocal(' + JSON.stringify(JSON.stringify(payload)) + ')';
+      var localEdit = (mode === 'edit' && localMode && crop && sel);
+      var finalPath = rawPath;
+      var prep;
+      if (localEdit && $('imgChange') && $('imgChange').checked) {
+        setStatus('④ 只保留改动区合成（背景保持原图）…');
+        var blendPath = pathMod.join(TMP, 'blend_' + ts + '.png');
+        prep = compositeLocalEdit(refPath, rawPath, crop.w, crop.h).then(function (r) {
+          fs.writeFileSync(blendPath, Buffer.from(r.b64, 'base64'));
+          tmpFiles.push(blendPath);
+          finalPath = blendPath;
+          logLine('change-mask 覆盖 ' + (r.coverage * 100).toFixed(1) + '% · 改动 ' + r.changed + 'px');
+          if (!r.changed) logLine('提示：模型输出与原裁切几乎一致，保留原图');
+        }).catch(function (e) {
+          logLine('change-mask 跳过：' + (e && e.message ? e.message : e) + '，直接用模型输出');
+          finalPath = rawPath;
+        });
       } else {
-        call = 'placeSingle(' + JSON.stringify(JSON.stringify(payload)) + ')';
+        prep = Promise.resolve();
       }
-      return hostEval(call, 60000);
+      return prep.then(function () {
+        setStatus('⑤ 回填 Photoshop…');
+        var payload = { path: finalPath, name: 'Ming' + (mode === 'edit' ? (localMode ? '局部改图' : '改图') : '生图') + '_' + ts };
+        var call;
+        if (localEdit) {
+          var featherPx = N.localFeather(sel.w, sel.h, $('imgFeather') ? $('imgFeather').value : 'auto');
+          payload.crop = crop; payload.sel = sel; payload.feather = featherPx;
+          logLine('feather ' + featherPx + 'px (sel ' + sel.w + '×' + sel.h + ')');
+          call = 'placeLocal(' + JSON.stringify(JSON.stringify(payload)) + ')';
+        } else if (mode === 'edit') {
+          call = 'placeFull(' + JSON.stringify(JSON.stringify(payload)) + ')';
+        } else {
+          call = 'placeSingle(' + JSON.stringify(JSON.stringify(payload)) + ')';
+        }
+        return hostEval(call, 60000);
+      });
     }).then(function (raw) {
       var r = parseHost(raw);
       if (!r.ok) throw new Error(r.msg || '置入失败');
-      logLine('placed ' + r.layer + ' ' + r.w + '×' + r.h + (r.masked ? ' · 蒙版 feather=' + r.feather : ''));
+      logLine('placed ' + r.layer + ' ' + r.w + '×' + r.h + (r.masked ? ' · 蒙版 feather=' + r.feather : '') + (r.fit ? ' · fit ' + r.fit : ''));
       setStatus('完成：新图层「' + r.layer + '」（' + r.w + '×' + r.h + '）' +
-        (r.masked ? ' · 仅选区被替换，选区外未动' : '') + ' · ' + ((Date.now() - t0) / 1000).toFixed(1) + 's', 'ok');
+        (r.masked ? ' · 仅改动区替换，选区外未动' : '') + ' · ' + ((Date.now() - t0) / 1000).toFixed(1) + 's', 'ok');
       return refreshDoc();
     }).catch(function (e) {
       if (tick) { clearInterval(tick); tick = null; }
@@ -626,6 +683,7 @@
     $('imgBtn').onclick = imgRun;
     $('imgMode').onchange = updateImgBtn;
     if ($('imgFeather')) $('imgFeather').onchange = function () { updateImgBtn(); };
+    if ($('imgChange')) $('imgChange').onchange = function () { updateImgBtn(); };
 
     var savedProv = '';
     try { savedProv = localStorage.getItem('mlb_provider') || ''; } catch (e) { }
