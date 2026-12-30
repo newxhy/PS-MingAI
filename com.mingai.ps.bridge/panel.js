@@ -157,9 +157,24 @@
     return new Promise(function (resolve, reject) {
       var ext = '';
       try { ext = String(window.__adobe_cep__.getSystemPath('extension')); } catch (e) { }
-      if (!ext) { reject(new Error('取不到插件目录，无法走系统通道')); return; }
-      var ps1 = pathMod.join(ext, 'api.ps1');
-      if (!fs.existsSync(ps1)) { reject(new Error('缺少 api.ps1，请重新运行 安装.bat')); return; }
+      var cands = [];
+      if (ext) {
+        cands.push(pathMod.join(ext, 'api.ps1'));
+        cands.push(pathMod.join(ext, 'com.mingai.ps.bridge', 'api.ps1'));
+        cands.push(pathMod.join(ext, '..', 'com.mingai.ps.bridge', 'api.ps1'));
+      }
+      if (process.env.APPDATA) {
+        cands.push(pathMod.join(process.env.APPDATA, 'Adobe', 'CEP', 'extensions', 'com.mingai.ps.bridge', 'api.ps1'));
+      }
+      var ps1 = '';
+      for (var ci = 0; ci < cands.length; ci++) {
+        try { if (fs.existsSync(cands[ci])) { ps1 = cands[ci]; break; } } catch (e0) { }
+      }
+      if (!ps1) {
+        logLine('ext=' + ext + ' api.ps1 not found; tried ' + cands.join(' | '));
+        reject(new Error('找不到 api.ps1（ext=' + ext + '），请重新运行 安装.bat'));
+        return;
+      }
       ensureTmp();
       var tag = Date.now() + '_' + Math.floor(Math.random() * 100000);
       var outFile = pathMod.join(TMP, 'ps_' + tag + '.out');
