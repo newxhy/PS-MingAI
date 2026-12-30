@@ -1,5 +1,5 @@
 /* ============================================================
-   PS MingAI v0.4.0
+   PS MingAI v0.4.1
    面板 → Node(https) → 蚂蚁百灵 / 蚂蚁数科 DTMaaS → 本地 PNG → PS(JSX) 建组回填
    ============================================================ */
 (function () {
@@ -296,7 +296,8 @@
       if (!pv.canEdit) {
         $('imgHint').textContent = '当前平台（' + pv.label + '）没有可用的改图模型，请改用文生图，或切到蚂蚁百灵（Ming-Image-0.2-Design）。';
       } else if (state.selInfo && state.selInfo.hasSel) {
-        $('imgHint').textContent = '检测到选区：只导出选区外扩 ' + Math.round(N.CROP_PAD * 100) + '% 的局部裁切去改，回来后按选区羽化 ' + N.LOCAL_FEATHER + 'px 蒙版贴回，选区外像素不动。模型：' + pv.imageModel;
+        var fHint = N.localFeather(state.selInfo.sel.w, state.selInfo.sel.h, $('imgFeather') ? $('imgFeather').value : 'auto');
+        $('imgHint').textContent = '检测到选区：只导出选区外扩 ' + Math.round(N.CROP_PAD * 100) + '% 的局部裁切去改，回来后按选区羽化 ' + fHint + 'px 蒙版贴回（选区外像素不动）。模型：' + pv.imageModel;
       } else {
         $('imgHint').textContent = '未检测到选区：导出当前文档整幅去改（模型会整幅重绘、非目标区域也会轻微变化）。想只改一处，先在 Photoshop 里框选区再点。模型：' + pv.imageModel;
       }
@@ -546,7 +547,9 @@
       var payload = { path: outPath, name: 'Ming' + (mode === 'edit' ? (localMode ? '局部改图' : '改图') : '生图') + '_' + ts };
       var call;
       if (mode === 'edit' && localMode && crop && sel) {
-        payload.crop = crop; payload.sel = sel; payload.feather = N.LOCAL_FEATHER;
+        var featherPx = N.localFeather(sel.w, sel.h, $('imgFeather') ? $('imgFeather').value : 'auto');
+        payload.crop = crop; payload.sel = sel; payload.feather = featherPx;
+        logLine('feather ' + featherPx + 'px (sel ' + sel.w + '×' + sel.h + ')');
         call = 'placeLocal(' + JSON.stringify(JSON.stringify(payload)) + ')';
       } else {
         call = 'placeSingle(' + JSON.stringify(JSON.stringify(payload)) + ')';
@@ -622,6 +625,7 @@
     $('layerBtn').onclick = layerRun;
     $('imgBtn').onclick = imgRun;
     $('imgMode').onchange = updateImgBtn;
+    if ($('imgFeather')) $('imgFeather').onchange = function () { updateImgBtn(); };
 
     var savedProv = '';
     try { savedProv = localStorage.getItem('mlb_provider') || ''; } catch (e) { }

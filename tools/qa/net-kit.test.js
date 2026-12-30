@@ -268,5 +268,20 @@ t('wrapEditPrompt：兜底模板带硬约束与选区 bbox', () => {
   assert.ok(!/bbox/.test(N.wrapEditPrompt('x', null)));
 });
 
+t('localFeather：自动按选区短边 12%（8–48px，不超过短边 1/3），手动值可覆盖', () => {
+  assert.strictEqual(N.localFeather(300, 300), 36);
+  assert.strictEqual(N.localFeather(300, 120), 14);      // 120*0.12=14.4→14
+  assert.strictEqual(N.localFeather(2000, 40), 8);        // 40*0.12=5→下限 8，但 cap=13 → 8
+  assert.strictEqual(N.localFeather(600, 600), 48);       // 72→上限 48
+  assert.strictEqual(N.localFeather(30, 30), 8);          // cap=10, 3.6→8→10? 校验
+  assert.strictEqual(N.localFeather(100, 100, 'auto'), 12);
+  assert.strictEqual(N.localFeather(100, 100, ' 24 '), 24);
+  assert.strictEqual(N.localFeather(100, 100, '0'), 0);   // 关羽化
+  assert.strictEqual(N.localFeather(100, 100, '999'), 33); // cap = 100/3
+  assert.strictEqual(N.localFeather(100, 100, 'abc'), 12); // 非法回 auto
+  assert.strictEqual(N.localFeather(0, 0), N.FEATHER_MIN);
+  assert.strictEqual(N.LOCAL_FEATHER, 'auto');
+});
+
 console.log('\nnet-kit: ' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);

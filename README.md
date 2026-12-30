@@ -27,7 +27,7 @@ Photoshop CEP 面板：把当前文档送 **Ming-Image Design-Layer** 拆成多�
    - 面板控件：**分几层**（2–6，默认 4）+ **分层意图**（默认「文字标题与卖点（原样保留原文）/ 文字背后的色块·徽标·卡片 / 主体产品 / 背景」）+ **看图重写**勾选（默认开）。
    - 关掉重写时，面板会把粗略意图按官方骨架展开（`Decompose this image into N layers with the following specifications:` / `Number of layers: N` / `Layer 1..N`，最后一项固定当背景）；重写失败或层数对不上也会自动回退到这套模板。
 2. **改图**（需百灵；v0.4.0 支持选区局部改图）：
-   - **有选区 = 局部改图**：只导出选区外扩 35%（`CROP_PAD`）的裁切图送 `Ming-Image-0.2-Design`，返回后缩放到裁切尺寸、对齐到裁切位置，再用原选区做羽化 2px 蒙版贴回（`host.jsx` `placeLocal`）——**选区外像素一个都不动**。
+   - **有选区 = 局部改图**：只导出选区外扩 35%（`CROP_PAD`）的裁切图送 `Ming-Image-0.2-Design`，返回后缩放到裁切尺寸、对齐到裁切位置，再用原选区做**自动羽化蒙版**贴回（`host.jsx` `placeLocal`；羽化 = 选区短边 × 12%，夹 8–48px，可在面板「蒙版羽化」手填覆盖，`0` = 关羽化）——选区外像素不动（仅羽化带内有渐变过渡）。
    - **无选区 = 整幅改图**：导出当前文档整幅，返回整图作为新图层盖上（模型会整幅重绘，非目标区域也会轻微变化）。
    - **看图重写编辑指令**（默认勾选）：`Ling-3.3-flash` 读参考图，把一句话改写成精确英文编辑指令——先写「改什么 + 位置/锚点 + 具体外观（文字原样引号）」，再写「保持什么不变」（人脸身份/发型/表情/姿势/服装/已有文字/背景/光线/颜色/构图），有选区时把编辑限制在 bbox 内；失败/关闭时回退带同样硬约束的模板（`wrapEditPrompt`）。
    - **实测结论（2026-12-30）**：0.2-Design 的 `edits` 吃「指令」不吃「成图描述」。把整幅画面写成官方 Figma 风格 caption JSON（canvas_settings + layers + 坐标 + color_specs，指定蓝圆 #2F6FD0）送 edits，模型照参考图原样重绘、颜色没改（圆仍橙色 207,126,99）；换成指令式提示词后圆变成鲜蓝 (10,106,245)，矩形/背景几乎不动（115,135,159 vs 120,140,160 / 237,231,219 vs 235,228,215）。所以 B 方案落地为「指令重写」而不是「caption 重写」。
@@ -57,7 +57,7 @@ Key 申请：百灵 `https://chat.ant-ling.com/platform/api`；DTMaaS `https://m
 
 ```
 com.mingai.ps.bridge/
-  CSXS/manifest.xml   CEP 扩展清单（id com.mingai.ps.bridge，v0.4.0）
+  CSXS/manifest.xml   CEP 扩展清单（id com.mingai.ps.bridge，v0.4.1）
   index.html / styles.css
   net-kit.js          纯逻辑：平台预设、层序规划、multipart 拼装、响应解析、错误文案（Node 可 require）
   panel.js            面板：设置、导出/上传/落盘/回填流程、临时文件清理
@@ -65,7 +65,7 @@ com.mingai.ps.bridge/
   api.ps1             备用系统通道：Photoshop 直连被拦（connect EACCES）时由系统子进程发请求，Key 走环境变量 MINGAI_KEY
 tools/
   probe-api.js        命令行探测 Key 与模型在架情况（不需要 PS）
-  qa/net-kit.test.js  单测（23 项）
+  qa/net-kit.test.js  单测（24 项）
   package.py          打包：生成 dist/PS-MingAI-v*.zip（扩展目录 + 安装.bat + README + LICENSE）
 安装.bat
 ```
@@ -109,11 +109,13 @@ node tools/probe-api.js antling sk-xxx      # 或 dtmaas
   - 只导整幅可见合成，未做按选区/单图层导出；改图只传 1 张参考图；
   - 0.2-Design-Layer（角色拆件、bbox 抠层）仅在开源权重里，API 调不到（404），面板只支持 0.1-Layer；`0.2-Design` 也只在百灵，DTMaaS 仅 0.1-Design；
   - DTMaaS 的 `ling-3.3-flash` 视觉重写未用真实 key 验证（失败会自动回退模板）。
+- **v0.4.1 实机反馈**：v0.4.0 选区回贴 2px 羽化边缘有明显硬接缝（背景处一块矩形补丁边），v0.4.1 加大羽化缓解；若仍可见接缝，可把面板「蒙版羽化」调到 24–40 再试。
 - **v0.4.0 待实机验证**：选区局部改图（`getSelInfo` / `exportCropPNG` / `placeLocal` 蒙版回贴）与改图结构化提示词。逻辑层单测已覆盖裁切/归一化/校验；PS 实机需实测：选区贴边、极小选区、带羽化选区、多图层文档。
 - **下一步**：改图/生图输出尺寸对齐文档（整幅模式）、文生图结构化提示词、多参考图、分层结果记忆（同图重跑复用）。
 
 ## 更新记录
 
+- **v0.4.1**（2026-12-30）— 蒙版羽化加强：2px 会在选区边缘留一圈硬接缝，改为**自动羽化**（选区短边 × 12%，夹在 8–48px，且不超过短边 1/3）；面板新增「蒙版羽化」输入可手填像素数覆盖（`auto` / 数字 / `0` 关羽化）；`host.jsx` 羽化上限放到 120px 并按选区短边一半夹紧。新增 `localFeather`，单测 24 项。
 - **v0.4.0**（2026-12-30）— 改图支持选区局部改图（选区外扩裁切 → 改 → 选区羽化蒙版回贴，选区外像素不变）；改图新增「看图重写编辑指令」（`Ling-3.3-flash` 把一句话改写成「改什么 + 保持什么」的英文编辑指令，实测有效；官方 Figma caption 写法实测不改图，已弃用）、失败回退硬约束模板；新增 `aspectLabel / selCrop / regionNorm / editRewriteBody / normalizeEditRewrite / wrapEditPrompt`，单测 23 项；实测重写 1.2s + 改图 14.7s 改色成功。
 - **v0.3.0**（2026-12-30）— 分层提示词升级为官方逐层清单模板；新增「看图重写」（`Ling-3.3-flash` 读图生成每层描述，失败自动回退模板）；面板新增「分几层」（2–6）与「分层意图」；实测勾选重写效果显著更好（尤其阴影）。
 - **v0.2.0** — 百灵接口重写、Design-Layer 分层回填、0.2-Design 改图/文生图、`api.ps1` 系统通道、输出尺寸档位对齐；首次 Release。

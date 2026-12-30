@@ -9,7 +9,7 @@
 })(typeof window !== 'undefined' ? window : (typeof global !== 'undefined' ? global : this), function () {
   'use strict';
 
-  var VERSION = '0.4.0';
+  var VERSION = '0.4.1';
 
   /* 两套蚂蚁平台：同为 OpenAI Images 兼容协议，但网关、模型 ID 大小写、在架模型不同。
      - 百灵：api.ant-ling.com，Ming-Image-0.1-Design-Layer（分层）+ Ming-Image-0.2-Design（生图/改图）
@@ -212,7 +212,31 @@
      - 所以这里用看图模型（Ling-3.3-flash）把用户一句话重写成「改什么 + 保持什么」的
        精确英文编辑指令（带选区 bbox 约束）；失败回退 wrapEditPrompt 硬约束模板。 */
   var CROP_PAD = 0.35;
-  var LOCAL_FEATHER = 2;
+  /* v0.4.1：2px 羽化在选区边缘会留一圈硬接缝（改图内容与底图错位就是矩形补丁边），
+     改成按选区短边比例自动取：短边 × 12%，夹在 8–48px，且不超过短边 1/3；
+     面板可手填像素数覆盖，填 0 则不羽化。 */
+  var FEATHER_RATIO = 0.12;
+  var FEATHER_MIN = 8;
+  var FEATHER_MAX = 48;
+  var FEATHER_CAP_MAX = 120;
+  var LOCAL_FEATHER = 'auto';
+
+  function localFeather(selW, selH, want) {
+    var minSide = Math.min(Math.abs(Number(selW)) || 0, Math.abs(Number(selH)) || 0);
+    if (!(minSide > 0)) return FEATHER_MIN;
+    var cap = Math.max(1, Math.floor(minSide / 3));
+    if (cap > FEATHER_CAP_MAX) cap = FEATHER_CAP_MAX;
+    var r = String(want === undefined || want === null ? '' : want).trim().toLowerCase();
+    if (r && r !== 'auto') {
+      var n = Math.round(Number(r));
+      if (isFinite(n) && n >= 0) return Math.min(n, cap);
+    }
+    var f = Math.round(minSide * FEATHER_RATIO);
+    if (f < FEATHER_MIN) f = FEATHER_MIN;
+    if (f > FEATHER_MAX) f = FEATHER_MAX;
+    if (f > cap) f = cap;
+    return f;
+  }
 
   var EDIT_SYSTEM = [
     'You are a senior photo retoucher writing prompts for the Ming-Image-0.2-Design image-editing model. You are given ONE reference image and a rough edit request. Rewrite the request into ONE precise English edit instruction that tells the model exactly how to edit THIS reference image.',
@@ -437,6 +461,10 @@
     EDIT_SYSTEM: EDIT_SYSTEM,
     CROP_PAD: CROP_PAD,
     LOCAL_FEATHER: LOCAL_FEATHER,
+    FEATHER_RATIO: FEATHER_RATIO,
+    FEATHER_MIN: FEATHER_MIN,
+    FEATHER_MAX: FEATHER_MAX,
+    localFeather: localFeather,
     aspectLabel: aspectLabel,
     editRewriteBody: editRewriteBody,
     normalizeEditRewrite: normalizeEditRewrite,

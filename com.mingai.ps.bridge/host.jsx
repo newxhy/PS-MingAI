@@ -4,7 +4,7 @@
    所有函数返回字符串（JSON 或状态码），供面板 evalScript 调用
    ============================================================ */
 
-var HOST_VER = '0.4.0';
+var HOST_VER = '0.4.1';
 
 function _jstr(s) {
     return '"' + String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"')
@@ -312,7 +312,10 @@ function placeLocal(payloadJson) {
             if (!(x2 - x1 >= 1) || !(y2 - y1 >= 1)) throw new Error('选区无效');
             feather = Number(p.feather);
             if (!(feather >= 0)) feather = 0;
-            if (feather > 40) feather = 40;
+            if (feather > 120) feather = 120;
+            // 羽化不能超过选区短边的一半，否则整块都成渐变、中心也变半透明
+            var maxF = Math.floor(Math.min(x2 - x1, y2 - y1) / 2);
+            if (feather > maxF) feather = maxF;
 
             doc.selection.select([[x1, y1], [x1, y2], [x2, y2], [x2, y1]], SelectionType.REPLACE, feather, true);
             _revealSelMask();

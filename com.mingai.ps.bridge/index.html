@@ -8,7 +8,7 @@
 <body>
 
   <div class="head">
-    <div class="title">PS MingAI <span id="ver" class="ver">v0.4.0</span></div>
+    <div class="title">PS MingAI <span id="ver" class="ver">v0.4.1</span></div>
     <div id="docInfo" class="sub">正在读取 Photoshop 文档…</div>
   </div>
 
@@ -70,6 +70,10 @@
     <div class="row">
       <label for="imgSize">输出尺寸</label>
       <input id="imgSize" class="mono" value="auto" placeholder="auto 或 1024x1024" spellcheck="false">
+    </div>
+    <div class="row">
+      <label for="imgFeather">蒙版羽化</label>
+      <input id="imgFeather" class="mono" value="auto" placeholder="auto（选区短边 12%，8–48px）或像素数" spellcheck="false">
     </div>
     <button id="imgBtn" class="primary wide">生成并回填到新图层</button>
     <div id="imgHint" class="hint"></div>
